@@ -106,17 +106,12 @@ pub struct Prefs {
     /// The folder the window showed when it last closed, so the next start opens it.
     pub last_dir: String,
     pub viewer: String,
-    pub helper: String,
-    pub browser: String,
 
     // CVS
     pub quiet: bool,
     pub z9: bool,
     pub prune: bool,
-    pub iso_convert: bool,
     pub checkout_ro: bool,
-    pub unix_lf: bool,
-    pub keep_editors: bool,
     pub z_level: i32,
 
     // Diff defaults
@@ -127,7 +122,6 @@ pub struct Prefs {
     pub diff_options: String,
 
     // Commit
-    pub word_wrap_log: bool,
     pub log_template: String,
     /// Write debug-level detail into the diagnostics log. Read once at startup, so a
     /// change takes effect on the next run.
@@ -159,16 +153,11 @@ impl Default for Prefs {
 
             last_dir: String::new(),
             viewer: "notepad.exe".into(),
-            helper: "".into(),
-            browser: "".into(),
 
             quiet: true,
             z9: true,
             prune: false,
-            iso_convert: false,
             checkout_ro: false,
-            unix_lf: false,
-            keep_editors: false,
             z_level: 9,
 
             unified: true,
@@ -177,7 +166,6 @@ impl Default for Prefs {
             no_blank_lines: false,
             diff_options: String::new(),
 
-            word_wrap_log: true,
             log_template: String::new(),
             log_debug: false,
 
@@ -254,10 +242,6 @@ impl Prefs {
         table.insert("P_Z9Option".into(), Value::Boolean(self.z9));
         table.insert("P_ZLevel".into(), Value::Integer(self.z_level as i64));
         table.insert("P_CheckoutRO".into(), Value::Boolean(self.checkout_ro));
-        table.insert("P_NIsoConvert".into(), Value::Boolean(self.iso_convert));
-        table.insert("P_UseShell".into(), Value::Boolean(self.unix_lf));
-        table.insert("P_KeepEditors".into(), Value::Boolean(self.keep_editors));
-        table.insert("P_CommitLogs".into(), Value::Boolean(self.word_wrap_log));
         table.insert("P_LogTemplate".into(), text(&self.log_template));
         table.insert("P_LogDebug".into(), Value::Boolean(self.log_debug));
         table.insert("P_VendorNames".into(), string_array(&self.vendor_names));
@@ -446,10 +430,6 @@ impl Prefs {
                     }
                 }
                 "P_CheckoutRO" => set_flag(&mut p.checkout_ro, value),
-                "P_NIsoConvert" => set_flag(&mut p.iso_convert, value),
-                "P_UseShell" => set_flag(&mut p.unix_lf, value),
-                "P_KeepEditors" => set_flag(&mut p.keep_editors, value),
-                "P_CommitLogs" => set_flag(&mut p.word_wrap_log, value),
                 "P_LogTemplate" => set_text(&mut p.log_template, value),
                 "P_LogDebug" => set_flag(&mut p.log_debug, value),
                 "P_VendorNames" => p.vendor_names = string_list(value),
@@ -547,10 +527,6 @@ impl Prefs {
                 "P_Z9Option" => p.z9 = flag,
                 "P_ZLevel" => p.z_level = value.parse().unwrap_or(p.z_level),
                 "P_CheckoutRO" => p.checkout_ro = flag,
-                "P_NIsoConvert" => p.iso_convert = flag,
-                "P_UseShell" => p.unix_lf = flag,
-                "P_KeepEditors" => p.keep_editors = flag,
-                "P_CommitLogs" => p.word_wrap_log = flag,
                 "P_LogTemplate" => p.log_template = value.replace("\\n", "\n"),
                 "P_LogDebug" => p.log_debug = flag,
                 "P_VendorNames" => p.vendor_names = list(value),

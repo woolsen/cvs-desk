@@ -65,15 +65,6 @@ pub(super) fn show(
                             ui.label("Viewer:");
                             ui.text_edit_singleline(&mut draft.viewer);
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Helper:");
-                            ui.text_edit_singleline(&mut draft.helper);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Browser:");
-                            ui.text_edit_singleline(&mut draft.browser);
-                        });
-                        ui.checkbox(&mut draft.word_wrap_log, "Wrap long log messages");
                     }
                     2 => {
                         ui.checkbox(&mut draft.quiet, "Quiet output (-q)");
@@ -82,9 +73,7 @@ pub(super) fn show(
                             ui.add(egui::DragValue::new(&mut draft.z_level).range(1..=9));
                         });
                         ui.checkbox(&mut draft.prune, "Prune empty folders (-P)");
-                        ui.checkbox(&mut draft.iso_convert, "Convert text to ISO-8859-1");
                         ui.checkbox(&mut draft.checkout_ro, "Check out read-only");
-                        ui.checkbox(&mut draft.unix_lf, "Store files with Unix line ends");
                         ui.separator();
                         ui.checkbox(
                             &mut draft.log_debug,
@@ -106,11 +95,6 @@ pub(super) fn show(
                             egui::TextEdit::multiline(&mut draft.log_template)
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY),
-                        );
-                        ui.separator();
-                        ui.checkbox(
-                            &mut draft.keep_editors,
-                            "Keep an editor open on added files (cvs edit)",
                         );
                     }
                 });
