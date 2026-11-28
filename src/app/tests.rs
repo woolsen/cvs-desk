@@ -1185,6 +1185,71 @@ fn a_finished_probe_writes_the_entry_and_updates_that_one_file() {
 }
 
 #[test]
+fn a_single_file_fetch_keeps_the_cached_server_names() {
+    let root = folder_with_entries("report.txt", "1.4");
+    fs::write(root.join("CVS").join("Root"), b":local:C:\\work\\repo\n").unwrap();
+    fs::write(root.join("CVS").join("Repository"), b"sampleproj/scripts\n").unwrap();
+    fs::write(root.join("report.txt"), b"report").unwrap();
+
+    let mut app = app_with_rows(vec![row("report.txt", false)]);
+    app.dir = root.clone();
+    app.root = ":local:C:\\work\\repo".into();
+    app.repository = "sampleproj/scripts".into();
+    app.remote_enabled = true;
+    let key = server_cache::key(&app.root, &app.repository);
+    app.remote_cache.put_complete(
+        key.clone(),
+        Listing {
+            files: vec!["report.txt".to_string()],
+            dirs: Vec::new(),
+        },
+        server_cache::now(),
+        1,
+        None,
+    );
+
+    let plan = GetThen {
+        dir: root.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Update,
+        phase: GetPhase::Fetch,
+        added: true,
+    };
+    assert!(app.start_fetch(plan));
+
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    tx.send(Msg::Done(0)).unwrap();
+    app.poll();
+
+    assert!(
+        !app.names_after_command,
+        "fetching one file cannot change the repository's name list"
+    );
+    assert!(
+        app.remote_cache.peek(&key).is_some(),
+        "the cached names must stay for the refresh"
+    );
+    for _ in 0..200 {
+        if app.loading.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        app.rows
+            .iter()
+            .filter(|row| row.name == "report.txt")
+            .count(),
+        1,
+        "the fetched file is local, not a second remote row"
+    );
+
+    app.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_failed_probe_writes_no_entry_and_starts_no_update() {
     let root = folder_with_entries("report.txt", "1.1");
     remove_remote_entry(&root, "report.txt").unwrap();

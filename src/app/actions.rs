@@ -447,7 +447,7 @@ impl App {
 
     /// Start `update <file>` once the probe has written its record. The record is taken
     /// back if the command cannot start, so a stalled fetch leaves no phantom file.
-    fn start_fetch(&mut self, mut plan: GetThen) -> bool {
+    pub(super) fn start_fetch(&mut self, mut plan: GetThen) -> bool {
         if plan.dir != self.dir {
             rollback_entry(&plan);
             self.status = "The folder changed; the request was not run".into();
@@ -458,6 +458,10 @@ impl App {
         req.files = vec![plan.file.clone()];
         self.status = format!("Getting {} from the server…", plan.file);
         if self.start_in(plan.dir.clone(), req, OutputKind::Console) {
+            // Fetching one file that is already on the server cannot change the names
+            // the repository holds. Keep the cached listing, so the refresh after the
+            // command does not scan the whole subtree again.
+            self.names_after_command = false;
             self.get_then = Some(plan);
             true
         } else {
