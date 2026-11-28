@@ -93,6 +93,9 @@ const SERVER_ROOTS: &[&str] = &[
 const SERVER_MARKERS: &[&str] = &[
     ",v\"",
     ",v\\",
+    "/srv/",
+    "/opt/",
+    "/data/",
     "RCS file",
     ":pserver",
     ":ext:",
@@ -244,7 +247,7 @@ fn drive_paths(line: &str, problems: &mut Vec<String>) {
         // A UNC path starts with two backslashes right after a string quote, but an
         // escaped drive path (`"C:\\work"`) puts them after the colon and an escape
         // such as `"\\n"` puts them before a single letter.
-        let quoted = index == 0 || chars[index - 1] == '"';
+        let quoted = index == 0 || matches!(chars[index - 1], '"' | '`');
         if quoted && chars[index] == '\\' && chars.get(index + 1) == Some(&'\\') {
             let mut at = index;
             while chars.get(at) == Some(&'\\') {
@@ -254,13 +257,35 @@ fn drive_paths(line: &str, problems: &mut Vec<String>) {
             while end < chars.len()
                 && chars[end] != '\\'
                 && chars[end] != '"'
+                && chars[end] != '`'
+                && chars[end] != '\''
                 && !chars[end].is_whitespace()
             {
                 end += 1;
             }
             let server: String = chars[at..end].iter().collect();
             let escape = server.is_empty() || matches!(server.as_str(), "n" | "r" | "t" | "0");
-            if !escape && !matches!(server.as_str(), "example" | "server" | "host") {
+            if !escape && !sample_machine(&server) {
+                problems.push("UNC path outside the sample server".into());
+            }
+            index = end.max(index + 1);
+            continue;
+        }
+        // The same share written with forward slashes, which a URL never starts with.
+        // A comment starts with `//` too, so the server must begin with a name.
+        let marked = index == 0 || matches!(chars[index - 1], '"' | '\'' | '`');
+        if marked
+            && chars[index] == '/'
+            && chars.get(index + 1) == Some(&'/')
+            && chars.get(index + 2).is_some_and(|ch| ch.is_alphanumeric())
+        {
+            let at = index + 2;
+            let mut end = at;
+            while end < chars.len() && chars[end] != '/' && !chars[end].is_whitespace() {
+                end += 1;
+            }
+            let server: String = chars[at..end].iter().collect();
+            if !server.is_empty() && !sample_machine(&server) {
                 problems.push("UNC path outside the sample server".into());
             }
             index = end.max(index + 1);
@@ -290,6 +315,11 @@ fn drive_paths(line: &str, problems: &mut Vec<String>) {
             index += 1;
         }
     }
+}
+
+/// Whether a machine name is one of the samples.
+fn sample_machine(name: &str) -> bool {
+    matches!(name, "example" | "example.com" | "server" | "host")
 }
 
 /// Collapse each run of backslashes to one, so a raw string and an escaped one read the
@@ -346,9 +376,10 @@ fn drive_allowed(path: &str) -> bool {
     // the program names (`AppData`, `Local`, ...) are the exception, and so is `Windows`.
     if folder != "windows" {
         for segment in original.iter().skip(2) {
-            let capital = segment.len() >= 4
-                && !segment.contains('.')
-                && segment.chars().any(|ch| ch.is_ascii_uppercase())
+            let capital = segment
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase())
                 && !SYSTEM_FOLDERS.contains(&segment.to_ascii_lowercase().as_str());
             if capital {
                 return false;
@@ -444,7 +475,7 @@ fn server_allowed(path: &str) -> bool {
 /// Whether a module name is one of the samples. `sampleproj`, `sampleproj2` and the
 /// other neighbours all start with `sample`.
 fn sample_module(name: &str) -> bool {
-    name == "." || name == ".." || name.starts_with("sample") || SAMPLE_MODULES.contains(&name)
+    name.starts_with("sample") || SAMPLE_MODULES.contains(&name)
 }
 
 /// A work ticket number, five to eight digits and a counter, which never belongs in a
@@ -567,6 +598,10 @@ fn module_fixtures(line: &str, problems: &mut Vec<String>) {
             if *site == "key(" && !value.contains('/') && is_plain_word(&value) {
                 break;
             }
+            // `CVS/Repository` holds "." in a folder that is the repository root.
+            if value == "." {
+                break;
+            }
             if !sample_module(first) {
                 problems.push("repository fixture outside a sample module".into());
             }
@@ -614,9 +649,9 @@ fn folder_lists(line: &str, problems: &mut Vec<String>) {
             let value = &after[..stop];
             rest = &after[stop + 1..];
             let capital = value.len() >= 2
-                && value
-                    .chars()
-                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+                && value.chars().all(|ch| {
+                    ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'
+                });
             if capital {
                 problems.push("folder fixture is an all-capitals name".into());
             }
@@ -699,14 +734,30 @@ fn a_real_drive_path_is_refused() {
 
 #[test]
 fn a_capitalized_folder_under_a_placeholder_is_refused() {
-    let line = format!(r#"let dir = r"D:\example\{}\src";"#, "RealModule");
-    assert_once(&line, "drive path");
+    for name in ["RealModule", "CRM", "APP"] {
+        let line = format!(r#"let dir = r"D:\example\{}\src";"#, name);
+        assert_once(&line, "drive path");
+    }
 }
 
 #[test]
 fn a_unc_share_is_refused() {
-    let line = format!(r#"let dir = r"\\{}\share\src";"#, "fileserver");
-    assert_once(&line, "UNC");
+    for line in [
+        format!(r#"let dir = r"\\{}\share\src";"#, "fileserver"),
+        format!(r#"let dir = r"//{}/share/src";"#, "fileserver"),
+    ] {
+        assert_once(&line, "UNC");
+    }
+}
+
+#[test]
+fn a_sample_unc_share_is_accepted() {
+    for line in [
+        r#"let dir = r"\\example\share\src";"#,
+        r#"let dir = r"\\example.com\share\src";"#,
+    ] {
+        assert!(inspect(line).is_empty(), "{line}: {:?}", inspect(line));
+    }
 }
 
 #[test]
@@ -740,6 +791,8 @@ fn a_real_server_path_is_refused() {
         format!("\"/srv/cvs/project/{}/module/a.txt,v\"", "SomeCorp"),
         format!("\"/opt/example/{}/a.txt,v\"", "SomeCorp"),
         format!("RCS file: /srv/cvs/project/{}/", "SomeCorp"),
+        format!("let root = \"/srv/cvs/project/{}\";", "SomeCorp"),
+        format!("RCS file: /srv/cvs/project/../{}/a.txt,v", "SomeCorp"),
     ] {
         assert_once(&line, "server path");
     }
@@ -782,7 +835,7 @@ fn a_real_repository_is_refused() {
             format!("\"cvs rlog: Logging {}\".to_string(),", "crm/product"),
             "rlog",
         ),
-        (format!("dirs: vec![\"{}\".to_string()],", "sub"), "folder"),
+        (format!("dirs: vec![\"{}\".to_string()],", "ACME"), "folder"),
         (
             format!("\"{}/Product/Scripts/report.txt\"", "ACME-CORP"),
             "quoted module path",
