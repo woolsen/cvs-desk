@@ -48,6 +48,15 @@ toml = "1.2"
 # The log facade. eframe, wgpu and this program all report through it; `core::diag`
 # installs the one writer that puts those lines in a file.
 log = "0.4"
+# The update check and the package download: a blocking HTTPS client that follows
+# redirects and can verify against the system certificate store, which is what a company
+# proxy that inspects traffic needs.
+ureq = { version = "3.5", features = ["platform-verifier", "win-system-proxy"] }
+# A release is a zip. Only its deflate entries are read, through the flate2 dependency
+# this project already has.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# The downloaded package is compared with the release's SHA256SUMS.txt before it is used.
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 # Reads the message font and FontLink; safe bindings only.

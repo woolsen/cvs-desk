@@ -38,5 +38,6 @@ pub use core::sidediff;
 pub use core::tags;
 pub use core::temp;
 pub use core::text;
+pub use core::update;
 pub use core::util;
 pub use util::{truncate, truncate_columns};

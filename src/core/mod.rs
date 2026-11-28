@@ -15,4 +15,5 @@ pub mod sidediff;
 pub mod tags;
 pub mod temp;
 pub mod text;
+pub mod update;
 pub mod util;
