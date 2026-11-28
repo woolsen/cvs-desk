@@ -11,7 +11,7 @@ use cvsdesk::util::truncate_columns;
 
 use super::{fonts, icons, state_color, typography};
 use crate::app::files::{display_name, search_id, FilterPreset, Filters, SortKey};
-use crate::app::{App, RemoteState};
+use crate::app::{AfterGet, App, RemoteState};
 
 /// What a nav-bar button asked for, handled after the row has been drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -997,22 +997,27 @@ impl App {
                         resp.context_menu(|ui| {
                             let mut pick = |ui: &mut egui::Ui, label: &str, action: FileMenuAction| {
                                 let response = ui.button(label);
-                                let fetches = remote
-                                    && !r.is_dir
-                                    && matches!(
-                                        action,
+                                let hint = if remote && !r.is_dir {
+                                    match action {
+                                        FileMenuAction::Update => {
+                                            Some("Updates this folder without its subfolders.")
+                                        }
                                         FileMenuAction::Open
-                                            | FileMenuAction::Update
-                                            | FileMenuAction::Diff
-                                            | FileMenuAction::History
-                                            | FileMenuAction::Status
-                                    );
-                                // The row has no working file yet: the note says, before the
-                                // click, that cvs fetches it first.
-                                let response = if fetches {
-                                    response.on_hover_text("Gets the file from the server first.")
+                                        | FileMenuAction::Diff
+                                        | FileMenuAction::History
+                                        | FileMenuAction::Status => Some(
+                                            "Updates this folder first, then runs the command.",
+                                        ),
+                                        _ => None,
+                                    }
                                 } else {
-                                    response
+                                    None
+                                };
+                                // The row has no working file yet: the note says, before the
+                                // click, that cvs updates the folder first.
+                                let response = match hint {
+                                    Some(text) => response.on_hover_text(text),
+                                    None => response,
                                 };
                                 if response.clicked() {
                                     menu_action = Some((action, idx));
@@ -1241,7 +1246,7 @@ impl App {
                     } else {
                         self.ensure_and_open_dir(display_name(&name, true).to_string());
                     }
-                } else {
+                } else if !self.fetch_first(AfterGet::Open, index) {
                     self.edit_selected();
                 }
             }
@@ -1251,7 +1256,9 @@ impl App {
                 self.open_commit_dialog(template);
             }
             FileMenuAction::Diff => {
-                self.diff_selected_file();
+                if !self.fetch_first(AfterGet::Diff, index) {
+                    self.diff_selected_file();
+                }
             }
             FileMenuAction::History => {
                 let Some(row) = self.rows.get(index) else {
@@ -1261,25 +1268,27 @@ impl App {
                     self.status = "File History needs a file, not a folder".into();
                     return;
                 }
-                if row.origin == Origin::Remote {
-                    self.status = "The selected file is on the server; check it out first".into();
-                    return;
-                }
                 let name = row.name.clone();
                 let revision = row.revision.clone();
                 let state = row.state;
-                self.request_history(
-                    self.dir.clone(),
-                    self.root.clone(),
-                    name,
-                    revision,
-                    state,
-                    false,
-                    false,
-                );
+                if !self.fetch_first(AfterGet::History, index) {
+                    self.request_history(
+                        self.dir.clone(),
+                        self.root.clone(),
+                        name,
+                        revision,
+                        state,
+                        false,
+                        false,
+                    );
+                }
             }
             FileMenuAction::Tags => self.open_tags(),
-            FileMenuAction::Status => self.cvs_command(Cmd::Status),
+            FileMenuAction::Status => {
+                if !self.fetch_first(AfterGet::Status, index) {
+                    self.cvs_command(Cmd::Status);
+                }
+            }
             FileMenuAction::CopyName => {
                 ctx.copy_text(self.selected_visible_names().join("\n"));
             }
@@ -2430,6 +2439,32 @@ mod tests {
                 "a server-only row cannot {absent:?} until it is checked out: {labels:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_server_row_menu_fetches_before_it_runs_the_action() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("report.txt", false)]);
+        app.rows[0].origin = Origin::Remote;
+        app.rows[0].state = State::Remote;
+
+        let menu = open_row_menu(&ctx, &mut app, "report.txt");
+        click_menu_row(&ctx, &mut app, &menu, "Status");
+
+        assert!(
+            app.get_then.is_some(),
+            "Status on a server row waits for the folder update"
+        );
+        let line = app.runner.lines.first().expect("the update started");
+        assert!(
+            line.contains("update") && line.contains("-l"),
+            "the fetch is a non-recursive update of this folder: {line}"
+        );
+        assert!(
+            !app.runner.lines.iter().any(|line| line.contains("status")),
+            "status must wait for the file to arrive: {:?}",
+            app.runner.lines
+        );
     }
 
     #[test]

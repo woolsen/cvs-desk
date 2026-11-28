@@ -104,6 +104,26 @@ pub(super) struct HistoryWait {
     pub open_diff: bool,
 }
 
+/// The file menu action that has to wait for a server-only file to reach the working copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AfterGet {
+    Open,
+    Diff,
+    History,
+    Status,
+}
+
+/// A server-only file was picked with an action that needs a working copy: fetch
+/// `fetch` first, then run `action` on `act`. Names are kept, not row indices, because
+/// the folder is read again while the fetch runs.
+#[derive(Clone, Debug)]
+pub(super) struct GetThen {
+    pub dir: PathBuf,
+    pub fetch: Vec<String>,
+    pub act: Vec<String>,
+    pub action: AfterGet,
+}
+
 pub(crate) struct App {
     dir: PathBuf,
     /// What the address bar shows. Kept in step with `dir`, and editable by the user.
@@ -225,6 +245,11 @@ pub(crate) struct App {
     history_waiting: Option<HistoryWait>,
     /// What the Tags window asked cvs for. Cleared when the window closes.
     tag_waiting: Option<TagWait>,
+    /// A file menu action waiting for the server-only rows it needs to be fetched.
+    get_then: Option<GetThen>,
+    /// The same action once its files are in the working copy. It runs after the poll
+    /// that ended the fetch, never inside that command's own finish path.
+    after_get: Option<GetThen>,
     output: OutputKind,
     /// What the reader selected in the output pane in the last frame. Copy takes it when
     /// it is there, and while it is there the console stops following new output.
@@ -408,6 +433,8 @@ impl App {
             running_kind: None,
             history_waiting: None,
             tag_waiting: None,
+            get_then: None,
+            after_get: None,
             output: OutputKind::Console,
             output_selection: None,
             prefs,

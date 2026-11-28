@@ -1,21 +1,21 @@
 //! Running cvs, polling its output, and the actions the menus call.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, TryRecvError};
 use std::time::Instant;
 
 use cvsdesk::cvs::{Cmd, CommandRequest, Msg};
 use cvsdesk::cvs_client::work::codec;
-use cvsdesk::cvs_client::work::entries::Entries;
-use cvsdesk::entries::State;
+use cvsdesk::cvs_client::work::entries::{Entries, EntryLine};
+use cvsdesk::entries::{Origin, State};
 use cvsdesk::history::History;
 
 use crate::app::dialogs::checkout;
 use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
-use crate::app::{App, HistoryWait, LoginPurpose, OutputKind, TagWait};
+use crate::app::{AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, TagWait};
 
 impl App {
     // -- running commands ---------------------------------------------------
@@ -52,6 +52,9 @@ impl App {
         self.pending_checkout = None;
         self.login_purpose = None;
         self.module_list_waiting = false;
+        // A new command replaces whatever the file menu was waiting to run.
+        self.get_then = None;
+        self.after_get = None;
         req.prune = self.prefs.prune;
         let password = req.password.clone();
         let root = self.root_for(&req);
@@ -192,6 +195,13 @@ impl App {
     }
 
     pub(super) fn cvs_command(&mut self, cmd: Cmd) {
+        // cvs cannot fetch one name that is not in `CVS/Entries`, which is exactly what a
+        // row that is only on the server is. Updating this folder without recursion is
+        // the smallest request that brings the file in; the row menu waits for it.
+        if cmd == Cmd::Update && self.selection_has_remote_file() {
+            self.start_folder_update("the files on the server");
+            return;
+        }
         if self.selection_is_all_remote() {
             self.status = "The selected rows are on the server; check them out first".into();
             return;
@@ -203,6 +213,31 @@ impl App {
             return;
         }
         let files = self.selected_local_names();
+        self.cvs_command_names(cmd, files);
+    }
+
+    /// True when the selection holds a file that is only on the server. A server folder
+    /// is left out: it has no working file to fetch.
+    fn selection_has_remote_file(&self) -> bool {
+        self.selected.iter().any(|index| {
+            self.rows
+                .get(*index)
+                .is_some_and(|row| row.origin == Origin::Remote && !row.is_dir)
+        })
+    }
+
+    /// `cvs update -l`: this folder, not its subfolders. The only request that fetches a
+    /// file the working copy does not know yet.
+    fn start_folder_update(&mut self, what: &str) -> bool {
+        let mut req = CommandRequest::new(Cmd::Update);
+        req.extra = vec!["-l".into()];
+        self.status = format!("Updating this folder to get {what}…");
+        self.start(req, OutputKind::Console)
+    }
+
+    /// The same command with an explicit file list. The file menu's wait-for-fetch path
+    /// names its files directly, because the row list is read again while the fetch runs.
+    fn cvs_command_names(&mut self, cmd: Cmd, files: Vec<String>) {
         let mut req = CommandRequest::new(cmd.clone());
         req.files = files;
         if cmd == Cmd::QueryUpdate {
@@ -368,6 +403,139 @@ impl App {
             false,
             true,
         );
+    }
+
+    /// What a file-menu action on `index` needs: a fetch of server-only rows first,
+    /// nothing extra, or the reason it cannot run. The check happens before anything is
+    /// written, so a refused action never leaves half of its files fetched.
+    pub(super) fn plan_get(
+        &self,
+        action: AfterGet,
+        index: usize,
+    ) -> Result<Option<GetThen>, String> {
+        let Some(clicked) = self.rows.get(index) else {
+            return Err("The selected row is no longer in the list".into());
+        };
+        let remote: Vec<String> = self
+            .selected
+            .iter()
+            .filter_map(|row| self.rows.get(*row))
+            .filter(|row| row.origin == Origin::Remote && !row.is_dir)
+            .map(|row| row.name.clone())
+            .collect();
+        if remote.is_empty() {
+            return Ok(None);
+        }
+        if self.partial_checkout {
+            return Err(
+                "This is a partial checkout; cvs will not add missing files here. Check the folder out fully first."
+                    .into(),
+            );
+        }
+        if self.hidden_selected_count() > 0 {
+            return Err(
+                "The selected rows are hidden by the current filter; clear it or select visible rows"
+                    .into(),
+            );
+        }
+        match action {
+            AfterGet::Diff => {
+                if self.selected.len() != 1 {
+                    return Err("Diff compares one file at a time".into());
+                }
+                if clicked.is_dir || clicked.origin != Origin::Remote {
+                    return Ok(None);
+                }
+            }
+            AfterGet::History => {
+                if clicked.is_dir {
+                    return Err("File History needs a file, not a folder".into());
+                }
+                if clicked.origin != Origin::Remote {
+                    return Ok(None);
+                }
+            }
+            AfterGet::Open if clicked.is_dir => return Ok(None),
+            AfterGet::Open | AfterGet::Status => {}
+        }
+        // History and Diff work on the row the menu was opened on; Open and Status
+        // work on the whole selection, as they do for local rows.
+        let (fetch, act) = match action {
+            AfterGet::Open | AfterGet::Status => (remote, self.selected_visible_names()),
+            AfterGet::Diff | AfterGet::History => {
+                (vec![clicked.name.clone()], vec![clicked.name.clone()])
+            }
+        };
+        Ok(Some(GetThen {
+            dir: self.dir.clone(),
+            fetch,
+            act,
+            action,
+        }))
+    }
+
+    /// Fetch the plan's server-only names, then run its action when that command ends.
+    pub(super) fn start_get(&mut self, plan: GetThen) {
+        let names = plan.fetch.join(", ");
+        if self.start_folder_update(&names) {
+            self.get_then = Some(plan);
+        }
+    }
+
+    /// Queue the fetch a server-only row needs. False means the action can run now.
+    pub(super) fn fetch_first(&mut self, action: AfterGet, index: usize) -> bool {
+        match self.plan_get(action, index) {
+            Ok(Some(plan)) => {
+                self.start_get(plan);
+                true
+            }
+            Ok(None) => false,
+            Err(message) => {
+                self.status = message;
+                true
+            }
+        }
+    }
+
+    /// Run the action that waited for its files to arrive. The fetch's own reply has
+    /// already been taken apart, so this runs at the end of the poll, never inside that
+    /// command's finish path.
+    fn run_after_get(&mut self) {
+        let Some(plan) = self.after_get.take() else {
+            return;
+        };
+        if plan.dir != self.dir {
+            self.status = "The folder changed; the request was not run".into();
+            return;
+        }
+        match plan.action {
+            AfterGet::Open => {
+                self.status = format!("Opening {}", plan.act.join(", "));
+                self.open_names(&plan.act);
+            }
+            AfterGet::Status => {
+                self.status = format!("Reading status of {}", plan.act.join(", "));
+                self.cvs_command_names(Cmd::Status, plan.act);
+            }
+            AfterGet::Diff | AfterGet::History => {
+                let Some(name) = plan.act.first().cloned() else {
+                    return;
+                };
+                let Some((revision, state)) = working_record(&plan.dir, &name) else {
+                    self.status = format!("{name} is not in the working copy");
+                    return;
+                };
+                self.request_history(
+                    plan.dir,
+                    self.root.clone(),
+                    name,
+                    revision,
+                    state,
+                    false,
+                    plan.action == AfterGet::Diff,
+                );
+            }
+        }
     }
 
     /// Open the Tags window for the selected items, or for the current folder when
@@ -778,6 +946,44 @@ impl App {
                     }
                 }
             }
+            // The file menu asked for a server-only file to be fetched before its action
+            // runs. A failed fetch drops the action instead of running it on nothing.
+            if let Some(plan) = self.get_then.take() {
+                let code = exit_code.unwrap_or(-1);
+                let names = plan.fetch.join(", ");
+                if plan.dir != self.dir {
+                    log::info!(
+                        target: "cvsdesk::ui",
+                        "action=get-then result=folder-changed"
+                    );
+                    self.status = "The folder changed; the request was not run".into();
+                } else if stopped || code != 0 {
+                    log::warn!(
+                        target: "cvsdesk::ui",
+                        "action=get-then result=failed code={}",
+                        code
+                    );
+                    self.status = format!(
+                        "Could not fetch {names} from the server: {}",
+                        command_error(&self.captured)
+                    );
+                } else if let Some(missing) = plan
+                    .fetch
+                    .iter()
+                    .find(|name| !plan.dir.join(name).is_file())
+                {
+                    log::warn!(
+                        target: "cvsdesk::ui",
+                        "action=get-then result=missing code={}",
+                        code
+                    );
+                    self.status =
+                        format!("The server did not send {missing}; the request was not run");
+                } else {
+                    log::info!(target: "cvsdesk::ui", "action=get-then result=ok");
+                    self.after_get = Some(plan);
+                }
+            }
             // Only a command that writes the working copy re-reads it, and then in place:
             // a query leaves the list exactly as it was, and a write keeps its selection,
             // scroll position and rows until the new ones arrive.
@@ -803,6 +1009,7 @@ impl App {
                 self.captured.len(),
                 stopped
             );
+            self.run_after_get();
         }
     }
 
@@ -819,6 +1026,8 @@ impl App {
         let was_history = self.history_waiting.is_some();
         self.history_waiting = None;
         self.tag_waiting = None;
+        self.get_then = None;
+        self.after_get = None;
         if !was_running {
             // Nothing will report a result, so no follow-up can use these.
             self.checkout_waiting = None;
@@ -940,9 +1149,15 @@ impl App {
             return;
         }
         let names = self.selected_local_names();
+        self.open_names(&names);
+    }
+
+    /// Open each named file in the user's viewer. The file menu's fetch path names its
+    /// files directly, because the row list is read again while the fetch runs.
+    pub(super) fn open_names(&mut self, names: &[String]) {
         let viewer = self.prefs.viewer.clone();
         for n in names {
-            let path = self.dir.join(&n);
+            let path = self.dir.join(n);
             match std::process::Command::new(&viewer).arg(&path).spawn() {
                 Ok(_) => self
                     .runner
@@ -1167,6 +1382,18 @@ pub(super) fn compare_request(
     req.extra.push("-r".to_string());
     req.extra.push(revision.to_string());
     req
+}
+
+/// The revision the fetched file has in `CVS/Entries`. The row list is read again in
+/// the background, and File History needs the revision it should highlight now.
+pub(super) fn working_record(dir: &Path, name: &str) -> Option<(String, State)> {
+    let entries = Entries::read(dir).ok()?;
+    entries.lines.iter().find_map(|line| match line {
+        EntryLine::File(entry) if entry.name == name => {
+            Some((entry.revision.clone(), State::Unchanged))
+        }
+        _ => None,
+    })
 }
 
 /// The first line of a failed reply, for the small error line inside a dialog.
