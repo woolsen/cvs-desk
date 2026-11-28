@@ -66,7 +66,7 @@ pub const MISSING: egui::Color32 = egui::Color32::from_gray(175);
 /// The small cloud after a name the repository has but this working copy has not
 /// checked out. It is drawn in the row's state colour, so it never competes with the
 /// file-type icon in front of the name.
-pub const SERVER: &str = icons::CLOUD_LINE;
+pub const SERVER: &str = icons::CLOUDY_2_LINE;
 /// The cloud's size and the gap that keeps it off the name it follows.
 pub const SERVER_SIZE: f32 = 13.0;
 pub const SERVER_GAP: f32 = 4.0;
