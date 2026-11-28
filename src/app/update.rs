@@ -304,11 +304,7 @@ fn agent(global: Option<Duration>, follow_redirects: bool) -> ureq::Agent {
 
 fn check(current: &str) -> Result<Check, String> {
     let agent = agent(Some(CHECK_TIMEOUT), false);
-    let response = agent
-        .get(update::RELEASE_LATEST)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(describe)?;
+    let response = open(&agent, update::RELEASE_LATEST)?;
     let status = response.status().as_u16();
     let location = response
         .headers()
@@ -316,6 +312,45 @@ fn check(current: &str) -> Result<Check, String> {
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
     update::release_from_redirect(status, location.as_deref(), current)
+}
+
+/// Ask for `url`, trying again when the failure says nothing about the answer. A proxy
+/// that drops a connection or a DNS answer that comes back empty is worth a second ask; a
+/// 404 is not.
+fn open(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut last = None;
+    for attempt in 0..3 {
+        match agent.get(url).header("User-Agent", USER_AGENT).call() {
+            Ok(response) => return Ok(response),
+            Err(error) => {
+                let (message, retry) = transport(error);
+                if !retry || attempt == 2 {
+                    return Err(message);
+                }
+                log::info!(
+                    target: "cvsdesk::update",
+                    "phase=request attempt={} result=retry {}",
+                    attempt + 1,
+                    cvsdesk::diag::scalar(&message)
+                );
+                last = Some(message);
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| "the request did not finish".to_string()))
+}
+
+/// A transport failure, and whether it is the kind that a second attempt may get past.
+fn transport(error: ureq::Error) -> (String, bool) {
+    let retry = matches!(
+        error,
+        ureq::Error::Io(_)
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::HostNotFound
+            | ureq::Error::BodyStalled
+    );
+    (describe(error), retry)
 }
 
 fn download_and_install(
@@ -349,11 +384,7 @@ fn download_package(
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
 ) -> Result<Vec<u8>, String> {
-    let mut response = agent
-        .get(&release.zip)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(describe)?;
+    let mut response = open(agent, &release.zip)?;
     let total = response.body().content_length();
     let mut reader = response
         .body_mut()
@@ -393,11 +424,7 @@ fn download_package(
 }
 
 fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(describe)?;
+    let mut response = open(agent, url)?;
     let bytes = response
         .body_mut()
         .with_config()
@@ -590,6 +617,20 @@ mod tests {
         drop(tx);
     }
 
+    #[test]
+    fn a_dropped_connection_is_worth_one_more_ask() {
+        let dropped = ureq::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "eof",
+        ));
+        assert!(transport(dropped).1, "a dropped connection may come back");
+        assert!(
+            !transport(ureq::Error::StatusCode(404)).1,
+            "a 404 is the answer, not a transport failure"
+        );
+        assert!(!transport(ureq::Error::StatusCode(403)).1);
+    }
+
     /// Optional: reads the real release list, so the network, the proxy and the system
     /// certificate store can be checked by hand:
     /// `cargo test --bin cvsdesk -- --ignored --nocapture`.
@@ -629,5 +670,21 @@ mod tests {
             exes.desk.len(),
             exes.cvs.len()
         );
+
+        // The last step, on a folder that holds copies instead of the running program.
+        let dir = std::env::temp_dir().join(format!("cvsdesk-update-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(update::DESK_EXE), b"old").unwrap();
+        std::fs::write(dir.join(update::CVS_EXE), b"old").unwrap();
+        update::install(&dir, &exes).expect("the package must install");
+        assert_eq!(
+            std::fs::read(dir.join(update::DESK_EXE)).unwrap().len(),
+            exes.desk.len()
+        );
+        assert!(dir.join("cvsdesk.exe.old").exists(), "the old image stays");
+        assert_eq!(update::cleanup(&dir).unwrap(), 1);
+        assert!(!dir.join("cvsdesk.exe.old").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -39,6 +39,53 @@ enum FileMenuAction {
     MoveToTrash,
 }
 
+/// The file list's context menu, one inner list per group. A separator goes between
+/// groups, so a group that disappears never leaves a stray line behind. A row that is
+/// only on the server offers the commands that can fetch it first and hides the ones
+/// that need a working copy before they mean anything.
+fn file_menu(
+    remote: bool,
+    is_dir: bool,
+    single_file: bool,
+) -> Vec<Vec<(&'static str, FileMenuAction)>> {
+    let mut groups = vec![vec![("Open", FileMenuAction::Open)]];
+    if remote {
+        if !is_dir {
+            groups.push(vec![
+                ("Update", FileMenuAction::Update),
+                ("Diff", FileMenuAction::Diff),
+                ("History", FileMenuAction::History),
+                ("Status", FileMenuAction::Status),
+            ]);
+        }
+    } else {
+        let mut commands = vec![
+            ("Update", FileMenuAction::Update),
+            ("Commit…", FileMenuAction::Commit),
+        ];
+        if single_file {
+            commands.push(("Diff", FileMenuAction::Diff));
+        }
+        if !is_dir {
+            commands.push(("History", FileMenuAction::History));
+        }
+        commands.push(("Tags…", FileMenuAction::Tags));
+        commands.push(("Status", FileMenuAction::Status));
+        groups.push(commands);
+    }
+    groups.push(vec![
+        ("Copy name", FileMenuAction::CopyName),
+        ("Copy full path", FileMenuAction::CopyPath),
+    ]);
+    if !remote {
+        groups.push(vec![
+            ("Show in Explorer", FileMenuAction::ShowInExplorer),
+            ("Move To Trash", FileMenuAction::MoveToTrash),
+        ]);
+    }
+    groups
+}
+
 /// The glyphs on the nav buttons, from the icon font installed by [`fonts::install`].
 const BACK: &str = egui_remixicon::icons::ARROW_LEFT_LINE;
 const FORWARD: &str = egui_remixicon::icons::ARROW_RIGHT_LINE;
@@ -949,7 +996,25 @@ impl App {
                         let remote = r.origin == Origin::Remote;
                         resp.context_menu(|ui| {
                             let mut pick = |ui: &mut egui::Ui, label: &str, action: FileMenuAction| {
-                                if ui.button(label).clicked() {
+                                let response = ui.button(label);
+                                let fetches = remote
+                                    && !r.is_dir
+                                    && matches!(
+                                        action,
+                                        FileMenuAction::Open
+                                            | FileMenuAction::Update
+                                            | FileMenuAction::Diff
+                                            | FileMenuAction::History
+                                            | FileMenuAction::Status
+                                    );
+                                // The row has no working file yet: the note says, before the
+                                // click, that cvs fetches it first.
+                                let response = if fetches {
+                                    response.on_hover_text("Gets the file from the server first.")
+                                } else {
+                                    response
+                                };
+                                if response.clicked() {
                                     menu_action = Some((action, idx));
                                     ui.close();
                                 }
@@ -960,27 +1025,16 @@ impl App {
                                 } else {
                                     true
                                 };
-                            pick(ui, "Open", FileMenuAction::Open);
-                            if !remote {
-                                ui.separator();
-                                pick(ui, "Update", FileMenuAction::Update);
-                                pick(ui, "Commit…", FileMenuAction::Commit);
-                                if single_file {
-                                    pick(ui, "Diff", FileMenuAction::Diff);
+                            for (at, group) in file_menu(remote, r.is_dir, single_file)
+                                .iter()
+                                .enumerate()
+                            {
+                                if at > 0 {
+                                    ui.separator();
                                 }
-                                if !r.is_dir {
-                                    pick(ui, "History", FileMenuAction::History);
+                                for (label, action) in group {
+                                    pick(ui, label, *action);
                                 }
-                                pick(ui, "Tags…", FileMenuAction::Tags);
-                                pick(ui, "Status", FileMenuAction::Status);
-                            }
-                            ui.separator();
-                            pick(ui, "Copy name", FileMenuAction::CopyName);
-                            pick(ui, "Copy full path", FileMenuAction::CopyPath);
-                            if !remote {
-                                ui.separator();
-                                pick(ui, "Show in Explorer", FileMenuAction::ShowInExplorer);
-                                pick(ui, "Move To Trash", FileMenuAction::MoveToTrash);
                             }
                         });
                         let bg = if sel {
@@ -2341,6 +2395,75 @@ mod tests {
             !labels.iter().any(|label| label == "Edit"),
             "the menu opens files, it does not call the action Edit: {labels:?}"
         );
+    }
+
+    #[test]
+    fn a_server_row_menu_offers_the_actions_that_fetch_it_first() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("report.txt", false)]);
+        app.rows[0].origin = Origin::Remote;
+        app.rows[0].state = State::Remote;
+
+        let menu = open_row_menu(&ctx, &mut app, "report.txt");
+        let labels: Vec<String> = output_texts(&menu)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+
+        for expected in [
+            "Open",
+            "Update",
+            "Diff",
+            "History",
+            "Status",
+            "Copy name",
+            "Copy full path",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "the server file menu did not show {expected:?}: {labels:?}"
+            );
+        }
+        for absent in ["Commit…", "Tags…", "Show in Explorer", "Move To Trash"] {
+            assert!(
+                !labels.iter().any(|label| label == absent),
+                "a server-only row cannot {absent:?} until it is checked out: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_folder_menu_only_opens_it() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("archive", true)]);
+        app.rows[0].origin = Origin::Remote;
+        app.rows[0].state = State::Remote;
+
+        let menu = open_row_menu(&ctx, &mut app, "archive");
+        let labels: Vec<String> = output_texts(&menu)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+
+        assert!(
+            labels.iter().any(|label| label == "Open"),
+            "a server folder still opens: {labels:?}"
+        );
+        for absent in [
+            "Update",
+            "Diff",
+            "History",
+            "Status",
+            "Commit…",
+            "Tags…",
+            "Show in Explorer",
+            "Move To Trash",
+        ] {
+            assert!(
+                !labels.iter().any(|label| label == absent),
+                "the server folder menu must not offer {absent:?}: {labels:?}"
+            );
+        }
     }
 
     #[test]
