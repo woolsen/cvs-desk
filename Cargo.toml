@@ -20,50 +20,26 @@ path = "src/lib.rs"
 [dependencies]
 eframe = "0.37"
 egui = { version = "0.37", features = ["default_fonts"] }
-# The side-by-side diff view: `similar` pairs the lines and `egui_extras` turns each
-# file into a highlighted `LayoutJob`. The syntect feature is pure Rust here: egui_extras
-# asks for `default-fancy`, not the default oniguruma backend.
 egui_extras = { version = "0.37", default-features = false, features = ["syntect"] }
 similar = { version = "3.2", features = ["inline"] }
-# Remix Icon as a font: the browser's file-type icons, with no image assets to ship.
-# The crate has no 0.37 release, but the font and the icon constants do not depend on
-# egui; turning its `egui` feature off lets the same assets ride along with egui 0.37.
 egui-remixicon = { version = "0.34.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = "0.4"
 rfd = "0.18.0"
-# The cvs client writes control files in the working copy's own code page (GBK here), so it
-# needs to decode and encode names in that code page.
 encoding_rs = "0.8"
-# Finds the face index inside a .ttc and tells whether a face covers a character.
 ttf-parser = "0.25"
-# How many character cells text takes: a Chinese letter is two cells, a Latin one is one.
 unicode-width = "0.2"
-# `cvs -z`: the client/server protocol's gzip stream (Gzip-stream), and the tests that play
-# the other end of it.
 flate2 = "1"
-# The settings file is TOML: the standard crate keeps hand edits and the program's own
-# escaping and lists in agreement.
 toml = "1.2"
-# The log facade. eframe, wgpu and this program all report through it; `core::diag`
-# installs the one writer that puts those lines in a file.
 log = "0.4"
-# The update check and the package download: a blocking HTTPS client that follows
-# redirects and can verify against the system certificate store, which is what a company
-# proxy that inspects traffic needs.
 ureq = { version = "3.5", features = ["platform-verifier", "win-system-proxy"] }
-# A release is a zip. Only its deflate entries are read, through the flate2 dependency
-# this project already has.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# The downloaded package is compared with the release's SHA256SUMS.txt before it is used.
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-# Reads the message font and FontLink; safe bindings only.
 winreg = "0.56"
 
 [build-dependencies]
-# Compiles the icon resource into the executables, so Explorer shows the logo.
 embed-resource = "3"
 
 [[bin]]
