@@ -2257,7 +2257,7 @@ fn changing_folders_closes_the_tags_window() {
     ))));
     app.tag_waiting = Some(TagWait::Query);
 
-    app.go_to(PathBuf::from("C:\\other"));
+    app.go_to(PathBuf::from("C:\\work\\other"));
 
     assert!(app.dialog.is_none(), "the window belongs to the old folder");
     assert!(app.tag_waiting.is_none());

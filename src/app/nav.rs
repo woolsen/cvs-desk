@@ -221,7 +221,7 @@ fn folder_for(base: &Path, text: &str) -> Option<PathBuf> {
 }
 
 /// Removes `.` and resolves `..` without touching the disk, so a typed
-/// `D:\a\b\..\c` is shown as `D:\a\c` instead of keeping the `..` around.
+/// `D:\work\b\..\c` is shown as `D:\work\c` instead of keeping the `..` around.
 pub(super) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {

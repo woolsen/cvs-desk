@@ -1097,7 +1097,7 @@ mod tests {
     #[test]
     fn a_valid_root_with_an_at_in_the_path_survives_a_settings_round_trip() {
         let root = ":pserver:ann@host:C:\\repos\\team@corp\\repo";
-        let local = ":local:C:\\Users\\ann@company.com\\repo";
+        let local = ":local:C:\\Users\\ann@example.com\\repo";
         let mut p = Prefs::default();
         p.cvsroot = root.into();
         p.recent_roots = vec![root.into(), local.into()];
@@ -1145,7 +1145,7 @@ mod tests {
     #[test]
     fn remembering_the_folder_leaves_the_other_settings_alone() {
         let text = "P_User = \"ann\"\n\
-                    P_LastWorkingDir = \"C:\\\\old\"\n\
+                    P_LastWorkingDir = \"C:\\\\work\"\n\
                     P_Host = \"h\"\n\
                     FutureSetting = 3\n";
         let out = with_last_dir(text, Path::new("D:\\work"));

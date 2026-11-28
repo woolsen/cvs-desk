@@ -73,7 +73,7 @@ Run `cargo fmt` before sending a pull request. CI also runs `cargo fmt --check`,
 - Fixtures use invented data only: `ann`, `bob` and `host`, paths under `C:\work` or
   `D:\example`, and a repository such as `sampleproj/src`. Never paste a real account name,
   ticket number, drive path or project tree into a test or a document;
-  `tests/neutral_fixtures.rs` fails the build on one.
+  `tests/neutral_fixtures.rs` fails `cargo test` on one.
 
 ## Commit and pull request conventions
 

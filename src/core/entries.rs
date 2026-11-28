@@ -1021,12 +1021,12 @@ mod tests {
 
     #[test]
     fn a_path_may_contain_a_colon() {
-        let (kind, user, host, port, path) = parse_cvsroot(":ext:ann@buildhost:C:\\cvs\\repo");
+        let (kind, user, host, port, path) = parse_cvsroot(":ext:ann@buildhost:D:\\example\\repo");
         assert_eq!(kind, ConnKind::Ext);
         assert_eq!(user, "ann");
         assert_eq!(host, "buildhost");
         assert!(port.is_empty());
-        assert_eq!(path, "C:\\cvs\\repo");
+        assert_eq!(path, "D:\\example\\repo");
     }
 
     #[test]
@@ -1070,8 +1070,8 @@ mod tests {
             ":pserver:ann@host:C:\\repos\\team@corp\\repo"
         );
         assert_eq!(
-            clean_root(":local:C:\\Users\\ann@company.com\\repo"),
-            ":local:C:\\Users\\ann@company.com\\repo"
+            clean_root(":local:C:\\Users\\ann@example.com\\repo"),
+            ":local:C:\\Users\\ann@example.com\\repo"
         );
     }
 

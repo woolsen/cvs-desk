@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn search_matches_the_folder_name_the_list_shows() {
-        let mut app = app_with_rows(vec![row(r"C:\temp\repo", true)]);
+        let mut app = app_with_rows(vec![row(r"C:\work\repo", true)]);
         app.search = "rep?".into();
         app.ensure_order();
         assert_eq!(
@@ -1059,12 +1059,12 @@ mod tests {
     #[test]
     fn a_folder_recorded_with_a_full_path_shows_only_its_last_part() {
         assert_eq!(
-            display_name(r"C:\temp\cvsdesk-baseline-1", true),
+            display_name(r"C:\work\cvsdesk-baseline-1", true),
             "cvsdesk-baseline-1"
         );
         assert_eq!(display_name(r"sub\child", true), "child");
         assert_eq!(display_name("plain", true), "plain");
-        assert_eq!(display_name(r"C:\temp\file", false), r"C:\temp\file");
+        assert_eq!(display_name(r"C:\work\file", false), r"C:\work\file");
     }
 
     #[test]

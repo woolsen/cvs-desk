@@ -328,8 +328,8 @@ pub(crate) fn at_is_path(rest: &str, at: usize) -> bool {
         return false;
     };
     let between = rest[colon + 1..at].as_bytes();
-    // A Windows path names a drive after a colon: `C:\...` or `C:/...`. A password may
-    // contain a backslash too, so a bare backslash is not enough.
+    // A Windows path names a drive after a colon: `C:\work` or `C:/work`. A password
+    // may contain a backslash too, so a bare backslash is not enough.
     between
         .windows(3)
         .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && matches!(w[2], b'\\' | b'/'))

@@ -486,7 +486,7 @@ mod tests {
         let args = checkout_args(
             ":pserver:ann@host:/repo",
             "1.4",
-            Path::new("C:/temp/left"),
+            Path::new("C:/work/left"),
             "docs/main.c",
         );
         assert_eq!(
@@ -501,7 +501,7 @@ mod tests {
                 "-N",
                 "-l",
                 "-d",
-                "C:/temp/left",
+                "C:/work/left",
                 "--",
                 "docs/main.c"
             ]

@@ -414,12 +414,12 @@ mod tests {
 
         assert_eq!(scan.listing.files, vec!["top.txt"]);
         assert_eq!(scan.listing.dirs, vec!["sub"]);
-        let hld = folder(&scan, "sub");
-        assert_eq!(hld.files, vec!["doc.txt"]);
-        assert_eq!(hld.dirs, vec!["child"]);
-        let review = folder(&scan, "sub/child");
-        assert_eq!(review.files, vec!["notes.txt"]);
-        assert!(review.dirs.is_empty());
+        let sub = folder(&scan, "sub");
+        assert_eq!(sub.files, vec!["doc.txt"]);
+        assert_eq!(sub.dirs, vec!["child"]);
+        let child = folder(&scan, "sub/child");
+        assert_eq!(child.files, vec!["notes.txt"]);
+        assert!(child.dirs.is_empty());
     }
 
     #[test]
@@ -447,9 +447,9 @@ mod tests {
 
         let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
 
-        let hld = folder(&scan, "sub");
-        assert_eq!(hld.files, vec!["kept.txt"]);
-        assert!(hld.dirs.is_empty());
+        let sub = folder(&scan, "sub");
+        assert_eq!(sub.files, vec!["kept.txt"]);
+        assert!(sub.dirs.is_empty());
         assert!(!scan.folders.iter().any(|(path, _)| path.contains("Attic")));
     }
 

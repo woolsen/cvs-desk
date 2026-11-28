@@ -1529,7 +1529,7 @@ mod tests {
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 shown = address_label(
                     ui,
-                    Path::new(r"C:\a\very\long\chain\of\folders\current"),
+                    Path::new(r"D:\example\a\very\long\chain\of\folders\current"),
                     100.0,
                     &font,
                 );
@@ -1782,7 +1782,7 @@ mod tests {
         let root = folder_with_file("a.txt", "ctrl-l");
         let ctx = list_ctx();
         let mut app = app_in_folder(&root, "a.txt", true);
-        app.address = "C:\\elsewhere".into();
+        app.address = "C:\\work\\elsewhere".into();
 
         let _ = run_list(
             &ctx,
