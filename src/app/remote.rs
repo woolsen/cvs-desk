@@ -353,7 +353,7 @@ impl App {
     /// read them, otherwise in the background.
     pub(super) fn start_remote_listing(&mut self) {
         self.cancel_remote();
-        if !self.remote_enabled || self.shot.is_some() {
+        if !self.remote_enabled || self.taking_shot() {
             return;
         }
         if !self.has_cvs || self.repository.trim().is_empty() {
@@ -370,7 +370,7 @@ impl App {
     /// Read the repository names again even when a listing is cached. The rows on screen
     /// stay while the scan runs.
     pub(super) fn refresh_remote_listing(&mut self) {
-        if !self.remote_enabled || self.shot.is_some() {
+        if !self.remote_enabled || self.taking_shot() {
             return;
         }
         if !self.has_cvs || self.repository.trim().is_empty() {

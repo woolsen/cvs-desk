@@ -92,7 +92,8 @@ impl Job {
     }
 
     /// A release shaped like a real one, so `--show-update` can photograph the window
-    /// without asking GitHub anything.
+    /// without asking GitHub anything. Development builds only.
+    #[cfg(debug_assertions)]
     pub(super) fn demo() -> Job {
         Job {
             state: State::Available {
@@ -455,7 +456,7 @@ impl crate::app::App {
     /// Put the window on the check that just started, or back on an update that is
     /// already installed and only waits for its restart.
     pub(super) fn open_update(&mut self) {
-        if self.shot.is_some() {
+        if self.taking_shot() {
             return;
         }
         match self.update.as_ref().map(|job| &job.state) {

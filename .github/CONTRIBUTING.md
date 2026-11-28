@@ -40,6 +40,22 @@ set CVSDESK_REAL_FOLDER=C:\work\my-project
 cargo test --test real_folder -- --ignored --nocapture
 ```
 
+### Screenshots and saved data
+
+A development build has switches that open a window on saved data or photograph it, so the
+README images and a look at a dialog need no CVS server. A release build has none of them,
+and the code they reach is not compiled in:
+
+```text
+cargo run -- --screenshot docs/screenshots/main.png
+cargo run -- --screenshot docs/screenshots/graph.png --show-graph
+cargo run -- --screenshot docs/screenshots/preferences.png --show-prefs
+cargo run -- --show-tags
+cargo run -- --show-update
+cargo run -- --show-about
+cargo run -- --font-info
+```
+
 Run `cargo fmt` before sending a pull request. CI also runs `cargo fmt --check`,
 `cargo build --locked --all-targets`, and `cargo test --locked` on `windows-latest`.
 

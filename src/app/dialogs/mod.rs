@@ -84,7 +84,7 @@ impl App {
         let history_globals = self.prefs.globals();
         // A check photographs the main window without taking focus, so dialogs opened by
         // one must not raise themselves over whatever the user is doing.
-        let raise_windows = self.shot.is_none();
+        let raise_windows = !self.taking_shot();
         let busy = self.runner.running;
         let has_cvs = self.has_cvs;
         let base = self.dir.clone();

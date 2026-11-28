@@ -109,6 +109,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         status: String::new(),
         stop_requested: false,
         state_sheet: String::new(),
+        #[cfg(debug_assertions)]
         shot: None,
     }
 }

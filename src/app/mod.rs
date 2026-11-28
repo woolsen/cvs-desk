@@ -12,22 +12,29 @@ use cvsdesk::entries::{self, Row, State};
 use cvsdesk::prefs::Prefs;
 
 use crate::app::dialogs::checkout::{CheckoutMemory, PendingCheckout};
+#[cfg(debug_assertions)]
 use crate::app::dialogs::history::HistoryState;
+#[cfg(debug_assertions)]
 use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
 use crate::app::files::{Filters, SortKey};
+#[cfg(debug_assertions)]
 use crate::app::shot::ShotJob;
 
 mod actions;
+mod dev;
 mod dialogs;
 mod files;
 mod nav;
 mod remote;
+#[cfg(debug_assertions)]
 mod shot;
 mod trash;
 mod ui;
 mod update;
 mod version_loader;
+
+pub(crate) use dev::DevStartup;
 
 #[cfg(test)]
 mod tests;
@@ -263,6 +270,8 @@ pub(crate) struct App {
     /// reported as an error.
     stop_requested: bool,
     state_sheet: String,
+    /// The photograph a development build was asked to take.
+    #[cfg(debug_assertions)]
     shot: Option<ShotJob>,
 }
 
@@ -270,13 +279,10 @@ impl App {
     pub(crate) fn new(
         cc: &eframe::CreationContext<'_>,
         start: Option<PathBuf>,
-        shot: Option<String>,
-        show_history: bool,
-        show_prefs: bool,
-        show_tags: bool,
-        show_about: bool,
-        show_update: bool,
+        dev: DevStartup,
     ) -> Self {
+        #[cfg(not(debug_assertions))]
+        let _ = dev;
         // wgpu's default handler panics on every uncaptured error. A second window
         // reconfigures its surface from a resize event, and the OpenGL backend can lose
         // the GPU-idle race there; log it and let the painter recover on the next frame.
@@ -443,7 +449,8 @@ impl App {
             status: String::new(),
             stop_requested: false,
             state_sheet: String::new(),
-            shot: shot.map(|p| ShotJob {
+            #[cfg(debug_assertions)]
+            shot: dev.shot.clone().map(|p| ShotJob {
                 path: PathBuf::from(p),
                 frames: 0,
                 requested: false,
@@ -455,7 +462,8 @@ impl App {
         app.runner
             .lines
             .push(format!("Folder: {}", app.dir.display()));
-        if show_history {
+        #[cfg(debug_assertions)]
+        if dev.history {
             let log: Vec<String> = demo::SAMPLE_LOG.lines().map(|l| l.to_string()).collect();
             let history = cvsdesk::history::History::parse("main.c", &log);
             app.dialog = Some(Dialog::History(Box::new(HistoryState::demo(
@@ -467,13 +475,15 @@ impl App {
             ))));
             app.status = "File History of a saved cvs log reply".into();
         }
-        if show_prefs {
+        #[cfg(debug_assertions)]
+        if dev.prefs {
             app.dialog = Some(Dialog::Preferences {
                 tab: 0,
                 draft: Box::new(app.prefs.clone()),
             });
         }
-        if show_tags {
+        #[cfg(debug_assertions)]
+        if dev.tags {
             let log: Vec<String> = demo::SAMPLE_TAGS_LOG
                 .lines()
                 .map(|line| line.to_string())
@@ -493,10 +503,12 @@ impl App {
             })));
             app.status = "Tags of a saved cvs log reply".into();
         }
-        if show_about {
+        #[cfg(debug_assertions)]
+        if dev.about {
             app.dialog = Some(Dialog::About);
         }
-        if show_update {
+        #[cfg(debug_assertions)]
+        if dev.update {
             app.update = Some(update::Job::demo());
             app.dialog = Some(Dialog::Update);
         }
@@ -682,6 +694,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        #[cfg(debug_assertions)]
         self.shot_tick(ctx);
         if self.loading.is_some()
             || self.remote.is_some()
@@ -699,7 +712,7 @@ impl eframe::App for App {
     /// Keep the folder on screen for the next start. A photograph is taken by a check,
     /// not by the user, so a `--screenshot` run must not decide what opens next time.
     fn on_exit(&mut self) {
-        if self.shot.is_none() {
+        if !self.taking_shot() {
             self.sync_view_prefs();
             let _ = Prefs::remember_last_dir(&self.dir);
             let _ = self.prefs.remember_view();
@@ -708,7 +721,22 @@ impl eframe::App for App {
     }
 }
 
+impl App {
+    /// True while a development check is photographing the window.
+    #[cfg(debug_assertions)]
+    fn taking_shot(&self) -> bool {
+        self.shot.is_some()
+    }
+
+    /// A release build never takes a photograph.
+    #[cfg(not(debug_assertions))]
+    fn taking_shot(&self) -> bool {
+        false
+    }
+}
+
 /// The system fonts the window would use, for `--font-info`.
+#[cfg(debug_assertions)]
 pub(crate) fn font_report() -> Vec<String> {
     ui::fonts::report()
 }

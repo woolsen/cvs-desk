@@ -108,24 +108,25 @@ fn prefer_opengl(
 }
 
 fn main() -> eframe::Result<()> {
-    let mut shot: Option<String> = None;
     let mut start: Option<PathBuf> = None;
-    let mut show_history = false;
-    let mut show_prefs = false;
-    let mut show_tags = false;
-    let mut show_about = false;
-    let mut show_update = false;
-    let mut show_fonts = false;
     let mut show_version = false;
     let mut log_level: Option<log::LevelFilter> = None;
+    // The switches below belong to a development build: they open a window on saved data or
+    // photograph it. A release binary leaves them out, along with the code they reach;
+    // `.github/CONTRIBUTING.md` lists the commands used to make the README images.
+    #[cfg(debug_assertions)]
+    let mut dev = app::DevStartup::default();
+    #[cfg(debug_assertions)]
+    let mut show_fonts = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--version" | "-V" => show_version = true,
+            #[cfg(debug_assertions)]
             "--screenshot" => {
                 if i + 1 < args.len() {
-                    shot = Some(args[i + 1].clone());
+                    dev.shot = Some(args[i + 1].clone());
                     i += 1;
                 }
             }
@@ -141,18 +142,24 @@ fn main() -> eframe::Result<()> {
             // Show the File History window filled from a saved `cvs log` reply, so it can
             // be looked at on a machine with no CVS server. It shows nothing but what a
             // real `cvs log` prints.
-            "--show-graph" | "--show-history" => show_history = true,
+            #[cfg(debug_assertions)]
+            "--show-graph" | "--show-history" => dev.history = true,
             // Open the Preferences dialog at startup, so a check can photograph it.
-            "--show-prefs" => show_prefs = true,
+            #[cfg(debug_assertions)]
+            "--show-prefs" => dev.prefs = true,
             // Open the Tags window filled from a saved `cvs log -h` reply.
-            "--show-tags" => show_tags = true,
+            #[cfg(debug_assertions)]
+            "--show-tags" => dev.tags = true,
             // Open the About window, so a check can photograph it.
-            "--show-about" => show_about = true,
+            #[cfg(debug_assertions)]
+            "--show-about" => dev.about = true,
             // Open the Software Update window on a made-up release, so a check can
             // photograph it without asking GitHub anything.
-            "--show-update" => show_update = true,
+            #[cfg(debug_assertions)]
+            "--show-update" => dev.update = true,
             // Print which system fonts the window would use, then exit. Useful on a
             // machine where the text does not look native.
+            #[cfg(debug_assertions)]
             "--font-info" => show_fonts = true,
             a if !a.starts_with('-') => start = Some(PathBuf::from(a)),
             _ => {}
@@ -165,12 +172,17 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    #[cfg(debug_assertions)]
     if show_fonts {
         for line in app::font_report() {
             println!("{}", line);
         }
         return Ok(());
     }
+
+    // A release build has no development switches, but the window still takes the value.
+    #[cfg(not(debug_assertions))]
+    let dev = app::DevStartup;
 
     // Diagnostics come up before the window: an adapter that cannot be created or a panic
     // during startup must still leave a file behind. A switch wins over the environment,
@@ -193,7 +205,8 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
-    if shot.is_some() {
+    #[cfg(debug_assertions)]
+    if dev.shot.is_some() {
         // Open without taking focus, and on Windows below other windows, so a check never
         // gets in the way of what the user is doing. Drawing continues either way.
         viewport = viewport.with_active(false);
@@ -205,23 +218,11 @@ fn main() -> eframe::Result<()> {
 
     let options = native_options(viewport);
 
-    let shot_for_app = shot.clone();
     let start_for_app = start.clone();
     let result = eframe::run_native(
         "CVS Desk",
         options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::App::new(
-                cc,
-                start_for_app.clone(),
-                shot_for_app.clone(),
-                show_history,
-                show_prefs,
-                show_tags,
-                show_about,
-                show_update,
-            )))
-        }),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, start_for_app.clone(), dev)))),
     );
     match &result {
         Ok(()) => log::info!(target: "cvsdesk", "session end result=ok"),

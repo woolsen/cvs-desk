@@ -147,6 +147,8 @@ fn parse_fc_match(out: &str) -> Option<(PathBuf, u32)> {
 /// One resolved face, with its bytes ready for egui.
 struct Loaded {
     family: String,
+    /// Named only by `--font-info`, which a release build leaves out.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     path: PathBuf,
     index: u32,
     data: Vec<u8>,
@@ -300,6 +302,7 @@ fn definitions(plan: Option<Plan>) -> egui::FontDefinitions {
 }
 
 /// What `--font-info` prints: which system faces were found, and where.
+#[cfg(debug_assertions)]
 pub fn report() -> Vec<String> {
     let mut lines = vec!["mono         JetBrains Mono (bundled, regular)".to_string()];
     let Some(plan) = resolve() else {
@@ -328,6 +331,7 @@ fn font_data(loaded: Loaded) -> Arc<egui::FontData> {
     Arc::new(data)
 }
 
+#[cfg(debug_assertions)]
 fn describe(role: &str, loaded: &Loaded) -> String {
     format!(
         "{:<12} {}  {}#{}  cjk={} dual={}",

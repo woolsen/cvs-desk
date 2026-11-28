@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use cvsdesk::entries::State;
 use cvsdesk::graph;
 use cvsdesk::history::History;
-use cvsdesk::sidediff::{DiffModel, DiffOptions, FileText};
+use cvsdesk::sidediff::DiffModel;
+#[cfg(any(debug_assertions, test))]
+use cvsdesk::sidediff::{DiffOptions, FileText};
 use cvsdesk::truncate_columns;
 
 use super::DialogAction;
@@ -236,6 +238,7 @@ impl HistoryState {
 
     /// The sample window shown by `--show-graph`: no server is involved, so it carries a
     /// saved diff instead of starting a preview worker.
+    #[cfg(any(debug_assertions, test))]
     pub(crate) fn demo(
         dir: std::path::PathBuf,
         root: String,
