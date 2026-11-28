@@ -2440,30 +2440,50 @@ mod tests {
 
     #[test]
     fn the_server_row_menu_fetches_before_it_runs_the_action() {
+        let root = std::env::temp_dir().join(format!(
+            "cvsdesk-menu-fetch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("CVS")).unwrap();
+        std::fs::write(root.join("CVS").join("Entries"), b"D\r\n").unwrap();
+
         let ctx = list_ctx();
         let mut app = app_with_rows(vec![row("report.txt", false)]);
         app.rows[0].origin = Origin::Remote;
         app.rows[0].state = State::Remote;
+        app.dir = root.clone();
         app.repository = "sampleproj/scripts".into();
 
         let menu = open_row_menu(&ctx, &mut app, "report.txt");
         click_menu_row(&ctx, &mut app, &menu, "Status");
 
         assert_eq!(
-            app.get_then.as_ref().map(|plan| plan.phase),
-            Some(crate::app::GetPhase::Probe),
-            "Status on a server row begins with the one-file probe"
+            app.get_then.as_ref().map(|plan| plan.file.as_str()),
+            Some("report.txt"),
+            "Status on a server row begins with the one-file fetch"
         );
-        let line = app.runner.lines.first().expect("the probe started");
+        let line = app.runner.lines.first().expect("the fetch started");
         assert!(
-            line.contains("rlog") && line.contains("-h") && line.contains("report.txt"),
-            "the probe names the one file the menu was opened on: {line}"
+            line.contains("update") && line.contains("report.txt"),
+            "the fetch names the one file the menu was opened on: {line}"
+        );
+        assert!(
+            !line.contains("rlog"),
+            "the fetch does not probe the file first: {line}"
         );
         assert!(
             !app.runner.lines.iter().any(|line| line.contains("status")),
             "status must wait for the file to arrive: {:?}",
             app.runner.lines
         );
+
+        app.stop();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

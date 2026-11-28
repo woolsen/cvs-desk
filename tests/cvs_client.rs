@@ -2987,6 +2987,43 @@ fn update_tells_the_server_a_subfolders_sticky_tag_and_static_flag() {
 }
 
 #[test]
+fn update_treats_a_missing_file_as_lost_and_writes_the_server_entry() {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (out, lines, dir, _) = working_session(
+        "update-lost",
+        &["update", "hello.txt"],
+        b"Updated ./\n/repo/mod/hello.txt\n/hello.txt/1.2/Tue Nov 24 09:52:53 2026/-kb/\nu=rw,g=rw,o=rw\n6\nhello\nok\n",
+        |dir| {
+            std::fs::remove_file(dir.join("hello.txt")).unwrap();
+        },
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        lines.contains(&"Entry /hello.txt/1.1///".to_string()),
+        "a missing file is sent as an entry without a status: {lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line == "Unchanged hello.txt" || line == "Modified hello.txt"),
+        "the server must see the file as lost, not unchanged: {lines:?}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("hello.txt")).unwrap(),
+        b"hello\n",
+        "the binary bytes the server sent are written"
+    );
+    let entries = std::fs::read_to_string(dir.join("CVS").join("Entries")).unwrap();
+    assert!(
+        entries.contains("/hello.txt/1.2/") && entries.contains("-kb"),
+        "the server's entry and keyword mode replace the placeholder: {entries:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn update_says_nothing_about_markers_the_server_cannot_read() {
     let _env = ENV_LOCK
         .lock()

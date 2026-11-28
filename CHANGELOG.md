@@ -16,7 +16,15 @@ All notable changes to CVS Desk are recorded here. The format follows
   from the file; an older one is shown at once and checked again in the background. One
   `rlog -R` reply now fills the cache for every folder below it, and a scan that outlives
   the folder keeps running. **Refresh server list** still asks again, and a successful
-  update or commit drops the saved names so a removed file cannot come back.
+  commit or folder update drops the saved names so a removed file cannot come back.
+
+### Changed
+
+- Getting a file that is only on the server writes one placeholder `CVS/Entries` line and
+  runs `update`; cvs treats the missing file as lost, checks out the head, and replaces
+  the line with the server's revision and keyword mode. The `rlog -h` probe and the
+  subtree scan that followed the fetch are gone, and one fetched file keeps the saved
+  names.
 
 ## [0.1.1] - 2026-11-28
 
