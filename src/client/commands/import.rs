@@ -1190,7 +1190,7 @@ mod tests {
         assert!(check_module_path("../a").is_err());
         assert!(check_module_path("a/../../b").is_err());
         assert!(check_module_path("/abs").is_err());
-        assert!(check_module_path(r"C:\abs").is_err());
+        assert!(check_module_path(r"C:\work\abs").is_err());
     }
 
     #[test]

@@ -58,6 +58,15 @@ cargo test --test cvs_client
 
 The client's compatibility notes are in `docs/CVS-CLIENT.md`.
 
+## Fixtures
+
+A test that needs a server uses invented names: `ann` and `bob`, `host`, `example.com`,
+paths under `C:\work` or `D:\example`, and a repository such as `sampleproj/src`.
+`tests/neutral_fixtures.rs` reads `src/`, `tests/`, `docs/` and `.github/` and fails when a
+fixture carries a drive path outside those placeholders, a real `/home` account, an `RCS
+file:` path outside the sample server roots, a ticket number, an unknown log author, or a
+repository path that is not a lowercase sample.
+
 ## Credentials
 
 Nothing here stores a password, and nothing needs one. CVS does not write a password into

@@ -70,6 +70,10 @@ Run `cargo fmt` before sending a pull request. CI also runs `cargo fmt --check`,
 - CVS control files are read through `core::text::decode`, because they may be GBK rather than
   UTF-8.
 - File timestamps are compared as 24-character UTC asctime strings, not as numeric timestamps.
+- Fixtures use invented data only: `ann`, `bob` and `host`, paths under `C:\work` or
+  `D:\example`, and a repository such as `sampleproj/src`. Never paste a real account name,
+  ticket number, drive path or project tree into a test or a document;
+  `tests/neutral_fixtures.rs` fails the build on one.
 
 ## Commit and pull request conventions
 
@@ -93,7 +97,9 @@ title.
 
 Never commit a real account name, host name, password, `.cvspass` file, or a working copy's
 `CVS/Root`. Use environment variables for any test that needs a live server, and keep local
-files out of Git.
+files out of Git. The same rule covers fixtures: a log reply, a repository path or a commit
+message copied from real work stays out of the repository, and `tests/neutral_fixtures.rs`
+checks it.
 
 ## License
 
