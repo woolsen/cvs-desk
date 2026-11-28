@@ -961,7 +961,7 @@ fn update_all_ignores_the_selection() {
 
     assert_eq!(
         app.runner.lines.first().map(String::as_str),
-        Some("$ cvs -q -z9 update"),
+        Some("$ cvs -q -z9 update -d"),
         "{:?}",
         app.runner.lines
     );

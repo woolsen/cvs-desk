@@ -226,8 +226,11 @@ impl App {
     /// Update this folder and everything below it, whatever is selected. cvs updates
     /// recursively when the command line names no files, so the menu item exists for
     /// the common case of wanting the whole folder without clearing the selection.
+    /// `-d` also creates the subfolders a shallow checkout left on the server.
     pub(super) fn update_whole_folder(&mut self) {
-        self.start(CommandRequest::new(Cmd::Update), OutputKind::Console);
+        let mut req = CommandRequest::new(Cmd::Update);
+        req.extra = vec!["-d".to_string()];
+        self.start(req, OutputKind::Console);
     }
 
     /// Read one file's log and open or refresh its window when the reply arrives. The

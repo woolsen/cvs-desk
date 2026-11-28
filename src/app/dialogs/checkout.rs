@@ -407,6 +407,9 @@ fn request(
 ) -> CommandRequest {
     let (root, _password) = connection::split_root(root);
     let mut req = CommandRequest::new(Cmd::Checkout);
+    // A checkout writes only the named folder; its subfolders stay on the server until
+    // Update All runs `update -d`. The folder tree already shows them from the listing.
+    req.extra = vec!["-l".to_string()];
     let tag = tag.trim();
     req.tag = if tag.is_empty() || tag.eq_ignore_ascii_case("HEAD") {
         // HEAD is the default. Sending `-r HEAD` would write a sticky tag into the new
@@ -864,9 +867,20 @@ mod tests {
     #[test]
     fn a_default_head_tag_sends_no_revision() {
         let req = request("HEAD", false, "proj", "", ":pserver:ann@host:/repo");
+        let args = req.to_args(":pserver:ann@host:/repo", &[]);
+        assert!(
+            !args.iter().any(|arg| arg == "-r"),
+            "HEAD is not sent as a revision: {args:?}"
+        );
+    }
+
+    #[test]
+    fn the_checkout_takes_only_the_named_folder() {
+        let req = request("HEAD", false, "proj", "", ":pserver:ann@host:/repo");
         assert_eq!(
             req.to_args(":pserver:ann@host:/repo", &[]),
-            vec!["-d", ":pserver:ann@host:/repo", "checkout", "proj"]
+            vec!["-d", ":pserver:ann@host:/repo", "checkout", "-l", "proj"],
+            "subfolders stay on the server until Update All fetches them"
         );
     }
 
@@ -898,7 +912,10 @@ mod tests {
     fn the_folder_is_the_destination_checkout_is_given() {
         let req = request("HEAD", false, "proj", " work ", ":pserver:ann@host:/repo");
         assert_eq!(req.destination, "work");
-        assert_eq!(req.to_args("", &[]), vec!["checkout", "-d", "work", "proj"]);
+        assert_eq!(
+            req.to_args("", &[]),
+            vec!["checkout", "-d", "work", "-l", "proj"]
+        );
     }
 
     #[test]
