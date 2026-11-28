@@ -6,6 +6,12 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Help > Check for Updates** reads the latest release from GitHub, downloads the package
+  with a progress bar, checks it against `SHA256SUMS.txt`, and replaces the two programs in
+  place. The window offers a restart, and the next start deletes the replaced image.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added
