@@ -97,6 +97,17 @@ impl Cmd {
         )
     }
 
+    /// Does this command change which names the repository holds? Update and commit can
+    /// add or remove a file; checkout and import create a module. Tagging, editing and a
+    /// local add or remove change the working copy but not the repository's name list, so
+    /// their refresh may keep the cached names.
+    pub fn changes_server_names(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Update | Cmd::Commit | Cmd::Checkout | Cmd::Import
+        )
+    }
+
     /// What the menu says.
     pub fn menu(&self) -> &'static str {
         match self {
@@ -484,6 +495,27 @@ mod tests {
             ":pserver:user@host:/repo",
             &["-q".to_string(), "-z9".to_string()],
         )
+    }
+
+    #[test]
+    fn only_the_commands_that_can_change_repository_names_ask_for_a_new_listing() {
+        for cmd in [Cmd::Update, Cmd::Commit, Cmd::Checkout, Cmd::Import] {
+            assert!(cmd.changes_server_names(), "{cmd:?}");
+        }
+        for cmd in [
+            Cmd::Add,
+            Cmd::AddBinary,
+            Cmd::AddUnicode,
+            Cmd::Remove,
+            Cmd::Edit,
+            Cmd::Unedit,
+            Cmd::Tag,
+            Cmd::Rtag,
+            Cmd::Status,
+            Cmd::Diff,
+        ] {
+            assert!(!cmd.changes_server_names(), "{cmd:?}");
+        }
     }
 
     #[test]

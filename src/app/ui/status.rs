@@ -30,7 +30,9 @@ impl App {
                             .small()
                             .weak(),
                     )
-                    .on_hover_text("Repository names are read with rlog -R for this folder only.");
+                    .on_hover_text(
+                        "Repository names are read with rlog -R and kept for reuse; Refresh server list asks again.",
+                    );
                     if self.remote_state == RemoteState::Loading
                         && ui
                             .small_button("Stop")

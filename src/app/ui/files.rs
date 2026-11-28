@@ -744,6 +744,12 @@ impl App {
             RemoteState::Stopped => format!("On server ({remote}, partial)"),
             RemoteState::Failed => "On server (unavailable)".to_string(),
         };
+        let cache_note = self.remote_cache_note();
+        let server_hint = if cache_note.is_empty() {
+            "Names the server has in this folder that this checkout does not. Read with rlog -R for this folder only.".to_string()
+        } else {
+            format!("Names the server has in this folder that this checkout does not. {cache_note}")
+        };
         let mut chosen = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -764,9 +770,7 @@ impl App {
                     self.filters.scope == ViewScope::NotCheckedOut,
                     remote_label,
                 )
-                .on_hover_text(
-                    "Names the server has in this folder that this checkout does not. Read with rlog -R for this folder only.",
-                )
+                .on_hover_text(server_hint)
                 .clicked()
             {
                 chosen = Some(ViewScope::NotCheckedOut);

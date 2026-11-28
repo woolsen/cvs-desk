@@ -4,7 +4,7 @@
 //! file's contents, which is what lets the file list show names that are only on the server.
 //! Directories are announced by the server's own `cvs rlog: Logging <path>` lines.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::entries::{Origin, Row, State};
 
@@ -15,6 +15,20 @@ pub struct Listing {
     pub files: Vec<String>,
 }
 
+/// Everything one `rlog -R` read told us about a folder and the folders below it.
+///
+/// `rlog` without `-l` walks the whole subtree and prints a `Logging` line for every
+/// folder, so the requested folder's listing and its children's listings arrive in the
+/// same reply. Keeping all of them means opening a child folder does not need another
+/// round trip.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// The requested folder itself.
+    pub listing: Listing,
+    /// Child folders, keyed by their path relative to the requested folder.
+    pub folders: Vec<(String, Listing)>,
+}
+
 /// One direct child the parser has not reported before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
@@ -22,71 +36,36 @@ pub struct Found {
     pub is_dir: bool,
 }
 
-/// Reads the `rlog -R` lines one at a time and reports each direct child the first time
-/// it appears. [`finish`](Self::finish) returns the same listing [`parse`] would.
-pub struct Parser {
-    requested: String,
-    root: String,
+/// One folder inside a scan: its direct children and the names already seen.
+struct Folder {
     dirs: BTreeSet<String>,
     files: BTreeSet<String>,
     seen: HashSet<String>,
 }
 
-impl Parser {
-    pub fn new(requested: &str, root_path: &str) -> Self {
+impl Folder {
+    fn new() -> Self {
         Self {
-            requested: clean(requested),
-            root: clean(root_path),
             dirs: BTreeSet::new(),
             files: BTreeSet::new(),
             seen: HashSet::new(),
         }
     }
 
-    /// Feed one line. Returns the name only when this line is the first to show it.
-    pub fn push(&mut self, raw: &str) -> Option<Found> {
-        let line = raw.trim_end_matches('\r').trim();
-        if let Some(path) = line.strip_prefix("cvs rlog: Logging ") {
-            let relative = relative_to(path, &self.requested, &self.root)?;
-            if relative.is_empty() {
-                return None;
-            }
-            let first = relative.split('/').next()?;
-            if first.is_empty() || first == "CVS" {
-                return None;
-            }
-            return self.remember(first, true);
-        }
-
-        let path = line.strip_suffix(",v")?;
-        let relative = relative_to(path, &self.requested, &self.root)?;
-        if relative.is_empty()
-            || relative.split('/').any(|part| part == "Attic")
-            || relative.starts_with('.')
-            // A file below a child folder is not part of this folder's own list. The child
-            // folder is shown, and opening it runs its own `rlog`.
-            || relative.contains('/')
-        {
-            return None;
-        }
-        self.remember(&relative, false)
-    }
-
-    fn remember(&mut self, name: &str, is_dir: bool) -> Option<Found> {
+    /// Remember one direct name. Returns true when the name is new to this folder.
+    fn remember(&mut self, name: &str, is_dir: bool) -> bool {
         if !self.seen.insert(name.to_lowercase()) {
-            return None;
+            return false;
         }
-        let name = name.to_string();
         if is_dir {
-            self.dirs.insert(name.clone());
+            self.dirs.insert(name.to_string());
         } else {
-            self.files.insert(name.clone());
+            self.files.insert(name.to_string());
         }
-        Some(Found { name, is_dir })
+        true
     }
 
-    /// The complete listing seen so far.
-    pub fn finish(self) -> Listing {
+    fn finish(self) -> Listing {
         Listing {
             dirs: self.dirs.into_iter().collect(),
             files: self.files.into_iter().collect(),
@@ -94,12 +73,163 @@ impl Parser {
     }
 }
 
+/// Reads the `rlog -R` lines one at a time.
+///
+/// It reports each direct child of the requested folder the first time it appears, so the
+/// file list can fill while the reply is still arriving, and it remembers every folder
+/// below the request for [`finish`](Self::finish).
+pub struct Parser {
+    requested: String,
+    root: String,
+    folders: BTreeMap<String, Folder>,
+}
+
+impl Parser {
+    pub fn new(requested: &str, root_path: &str) -> Self {
+        Self {
+            requested: clean(requested),
+            root: clean(root_path),
+            folders: BTreeMap::new(),
+        }
+    }
+
+    /// Feed one line. Returns a name only when it is a new direct child of the requested
+    /// folder, which is what the open list shows.
+    pub fn push(&mut self, raw: &str) -> Option<Found> {
+        let line = raw.trim_end_matches('\r').trim();
+        if let Some(path) = line.strip_prefix("cvs rlog: Logging ") {
+            let relative = relative_to(path, &self.requested, &self.root)?;
+            return self.record_dir(&relative);
+        }
+
+        let path = line.strip_suffix(",v")?;
+        let relative = relative_to(path, &self.requested, &self.root)?;
+        self.record_file(&relative)
+    }
+
+    /// Record a folder the server announced. Its name is a child of the folder above it.
+    fn record_dir(&mut self, relative: &str) -> Option<Found> {
+        let parts = folder_parts(relative);
+        if parts.is_empty() {
+            self.folders
+                .entry(String::new())
+                .or_insert_with(Folder::new);
+            return None;
+        }
+        if !usable_path(&parts, true) {
+            return None;
+        }
+        let name = parts[parts.len() - 1];
+        let parents = &parts[..parts.len() - 1];
+        self.ensure_folders(parents);
+        let parent = parents.join("/");
+        let added = self
+            .folders
+            .entry(parent.clone())
+            .or_insert_with(Folder::new)
+            .remember(name, true);
+        let path = if parent.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{}", parent, name)
+        };
+        self.folders.entry(path).or_insert_with(Folder::new);
+        if parent.is_empty() && added {
+            Some(Found {
+                name: name.to_string(),
+                is_dir: true,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Record a file the server announced. Its name is a child of its own folder.
+    fn record_file(&mut self, relative: &str) -> Option<Found> {
+        let parts = folder_parts(relative);
+        if parts.is_empty() {
+            return None;
+        }
+        let name = parts[parts.len() - 1];
+        let parents = &parts[..parts.len() - 1];
+        if !usable_path(&parts, false) {
+            return None;
+        }
+        self.ensure_folders(parents);
+        let parent = parents.join("/");
+        let added = self
+            .folders
+            .entry(parent.clone())
+            .or_insert_with(Folder::new)
+            .remember(name, false);
+        if parent.is_empty() && added {
+            Some(Found {
+                name: name.to_string(),
+                is_dir: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Make sure every folder on a path exists and appears in its parent's listing.
+    fn ensure_folders(&mut self, parts: &[&str]) {
+        let mut path = String::new();
+        for part in parts {
+            let parent = path.clone();
+            self.folders
+                .entry(parent)
+                .or_insert_with(Folder::new)
+                .remember(part, true);
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(part);
+            self.folders.entry(path.clone()).or_insert_with(Folder::new);
+        }
+    }
+
+    /// The complete scan seen so far: the requested folder and every folder below it.
+    pub fn finish(self) -> Scan {
+        let mut scan = Scan::default();
+        for (path, folder) in self.folders {
+            if path.is_empty() {
+                scan.listing = folder.finish();
+            } else {
+                scan.folders.push((path, folder.finish()));
+            }
+        }
+        scan
+    }
+}
+
+/// The path parts of one `rlog` name, without empty steps.
+fn folder_parts(relative: &str) -> Vec<&str> {
+    relative
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect()
+}
+
+/// False for the server's own bookkeeping folders and for names that are not usable.
+fn usable_path(parts: &[&str], is_dir: bool) -> bool {
+    if parts
+        .iter()
+        .any(|part| *part == "Attic" || *part == "CVS" || *part == "..")
+    {
+        return false;
+    }
+    // A dot name is hidden from the folder that holds it; a folder named with a dot is
+    // still a folder, the same way the list has always treated the two.
+    !(!is_dir && parts.last().is_some_and(|name| name.starts_with('.')))
+}
+
 /// Read the output of `cvs rlog -R <requested>`.
 ///
 /// `root_path` is the path part of `CVS/Root`; server file names are absolute and start
 /// with it. When a server reports a different prefix (a chroot or a proxy), the requested
 /// folder is used as the fallback anchor.
-pub fn parse(lines: &[String], requested: &str, root_path: &str) -> Listing {
+pub fn parse(lines: &[String], requested: &str, root_path: &str) -> Scan {
     let mut parser = Parser::new(requested, root_path);
     for line in lines {
         parser.push(line);
@@ -243,6 +373,15 @@ mod tests {
         }
     }
 
+    fn folder<'a>(scan: &'a Scan, path: &str) -> &'a Listing {
+        &scan
+            .folders
+            .iter()
+            .find(|(name, _)| name == path)
+            .unwrap_or_else(|| panic!("no folder {path} in {:?}", scan.folders))
+            .1
+    }
+
     #[test]
     fn parses_direct_files_and_immediate_folders() {
         let lines = vec![
@@ -254,18 +393,90 @@ mod tests {
             "cvs rlog: Logging sampleproj/docs/sub/child".to_string(),
         ];
 
-        let listing = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
 
-        assert_eq!(listing.files, vec!["说明.txt"]);
-        assert_eq!(listing.dirs, vec!["database", "sub"]);
+        assert_eq!(scan.listing.files, vec!["说明.txt"]);
+        assert_eq!(scan.listing.dirs, vec!["database", "sub"]);
+    }
+
+    #[test]
+    fn one_scan_lists_every_folder_below_the_request() {
+        let lines = vec![
+            "cvs rlog: Logging sampleproj/docs".to_string(),
+            "/srv/cvs/project/sampleproj/docs/top.txt,v".to_string(),
+            "cvs rlog: Logging sampleproj/docs/sub".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/doc.txt,v".to_string(),
+            "cvs rlog: Logging sampleproj/docs/sub/child".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/child/notes.txt,v".to_string(),
+        ];
+
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+
+        assert_eq!(scan.listing.files, vec!["top.txt"]);
+        assert_eq!(scan.listing.dirs, vec!["sub"]);
+        let hld = folder(&scan, "sub");
+        assert_eq!(hld.files, vec!["doc.txt"]);
+        assert_eq!(hld.dirs, vec!["child"]);
+        let review = folder(&scan, "sub/child");
+        assert_eq!(review.files, vec!["notes.txt"]);
+        assert!(review.dirs.is_empty());
+    }
+
+    #[test]
+    fn a_folder_with_no_files_is_still_known() {
+        let lines = vec![
+            "cvs rlog: Logging sampleproj/docs".to_string(),
+            "cvs rlog: Logging sampleproj/docs/Empty".to_string(),
+        ];
+
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+
+        assert_eq!(folder(&scan, "Empty"), &Listing::default());
+        assert_eq!(scan.listing.dirs, vec!["Empty"]);
+    }
+
+    #[test]
+    fn attic_and_dot_names_are_skipped_at_every_depth() {
+        let lines = vec![
+            "cvs rlog: Logging sampleproj/docs".to_string(),
+            "cvs rlog: Logging sampleproj/docs/sub".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/Attic/gone.txt,v".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/.cvsignore,v".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/kept.txt,v".to_string(),
+        ];
+
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+
+        let hld = folder(&scan, "sub");
+        assert_eq!(hld.files, vec!["kept.txt"]);
+        assert!(hld.dirs.is_empty());
+        assert!(!scan.folders.iter().any(|(path, _)| path.contains("Attic")));
+    }
+
+    #[test]
+    fn a_name_is_kept_once_per_folder_regardless_of_case() {
+        let lines = vec![
+            "cvs rlog: Logging sampleproj/docs".to_string(),
+            "cvs rlog: Logging sampleproj/docs/sub".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/Readme.txt,v".to_string(),
+            "/srv/cvs/project/sampleproj/docs/sub/readme.txt,v".to_string(),
+            "/srv/cvs/project/sampleproj/docs/Readme.txt,v".to_string(),
+            "/srv/cvs/project/sampleproj/docs/README.txt,v".to_string(),
+        ];
+
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+
+        assert_eq!(scan.listing.files, vec!["Readme.txt"]);
+        assert_eq!(folder(&scan, "sub").files, vec!["Readme.txt"]);
     }
 
     #[test]
     fn the_requested_folder_itself_is_not_a_child() {
         let lines = vec!["cvs rlog: Logging sampleproj/docs".to_string()];
-        let listing = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
-        assert!(listing.dirs.is_empty());
-        assert!(listing.files.is_empty());
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+        assert!(scan.listing.dirs.is_empty());
+        assert!(scan.listing.files.is_empty());
+        assert!(scan.folders.is_empty());
     }
 
     #[test]
@@ -274,8 +485,8 @@ mod tests {
             "cvs rlog: Logging sampleproj/docs".to_string(),
             "/srv/other/sampleproj/docs/one.txt,v".to_string(),
         ];
-        let listing = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
-        assert_eq!(listing.files, vec!["one.txt"]);
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+        assert_eq!(scan.listing.files, vec!["one.txt"]);
     }
 
     #[test]
@@ -285,8 +496,8 @@ mod tests {
             "/srv/cvs/project/sampleproj/docs/.cvsignore,v".to_string(),
             "/srv/cvs/project/sampleproj/docs/kept.txt,v".to_string(),
         ];
-        let listing = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
-        assert_eq!(listing.files, vec!["kept.txt"]);
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+        assert_eq!(scan.listing.files, vec!["kept.txt"]);
     }
 
     #[test]
@@ -295,8 +506,8 @@ mod tests {
             "/srv/cvs/project/sampleproj/docs/项目 说明, v1.doc,v".to_string(),
             "/srv/cvs/project/sampleproj/docs/a,b.txt,v".to_string(),
         ];
-        let listing = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
-        assert_eq!(listing.files, vec!["a,b.txt", "项目 说明, v1.doc"]);
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+        assert_eq!(scan.listing.files, vec!["a,b.txt", "项目 说明, v1.doc"]);
     }
 
     #[test]
@@ -386,9 +597,9 @@ mod tests {
                 ("b.txt".to_string(), false),
             ]
         );
-        let listing = parser.finish();
-        assert_eq!(listing.files, vec!["a.txt", "b.txt"]);
-        assert_eq!(listing.dirs, vec!["sub"]);
+        let scan = parser.finish();
+        assert_eq!(scan.listing.files, vec!["a.txt", "b.txt"]);
+        assert_eq!(scan.listing.dirs, vec!["sub"]);
     }
 
     #[test]
@@ -401,7 +612,7 @@ mod tests {
         ] {
             assert!(parser.push(line).is_none(), "{line}");
         }
-        assert_eq!(parser.finish(), Listing::default());
+        assert_eq!(parser.finish(), Scan::default());
     }
 
     #[test]

@@ -70,6 +70,7 @@ impl App {
         let (tx, rx) = channel();
         self.rx = Some(rx);
         let refresh = req.refresh || req.cmd.changes_working_copy();
+        let names_may_change = req.cmd.changes_server_names() || req.raw_args.is_some();
         let what = if req.raw_args.is_some() {
             "raw"
         } else {
@@ -102,6 +103,7 @@ impl App {
         }
         self.running_kind = started.then_some(kind);
         self.refresh_after_command = started && refresh;
+        self.names_after_command = started && names_may_change;
         started
     }
 
@@ -647,6 +649,7 @@ impl App {
             // Capture the finished command's own flags before a follow-up command (a login
             // that resumes a checkout, or a tag query) replaces them.
             let refresh = std::mem::take(&mut self.refresh_after_command);
+            let names_changed = std::mem::take(&mut self.names_after_command);
             let elapsed = self
                 .run_started
                 .take()
@@ -938,6 +941,9 @@ impl App {
                             plan.file,
                             command_error(&self.captured)
                         );
+                        if plan.dir == self.dir {
+                            self.refresh_remote_listing();
+                        }
                     } else if let Some((revision, options)) = parse_probe(&self.captured) {
                         match write_remote_entry(&plan.dir, &plan.file, &revision, &options) {
                             Ok(added) => {
@@ -986,6 +992,9 @@ impl App {
                                 plan.file
                             )
                         };
+                        if plan.dir == self.dir {
+                            self.refresh_remote_listing();
+                        }
                     } else if plan.dir != self.dir {
                         self.status = "The folder changed; the request was not run".into();
                     } else {
@@ -998,6 +1007,9 @@ impl App {
             // a query leaves the list exactly as it was, and a write keeps its selection,
             // scroll position and rows until the new ones arrive.
             if refresh && !moved && !checkout_failed && !module_list {
+                if names_changed && exit_code == Some(0) && !stopped {
+                    self.forget_server_names();
+                }
                 self.refresh();
             }
             let bad = !self.captured.is_empty()

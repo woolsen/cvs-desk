@@ -37,16 +37,21 @@ const MAX_RECORD: usize = 512;
 /// may not override it.
 static EXPLICIT: AtomicBool = AtomicBool::new(false);
 
-/// The folder the program writes its diagnostics into.
+/// The folder the program keeps its own data in.
 ///
-/// `%LOCALAPPDATA%\CVSDesk\logs` is writable by the user and survives an uninstall of the
+/// `%LOCALAPPDATA%\CVSDesk` is writable by the user and survives an uninstall of the
 /// program, which `Program Files` next to the executable would not. The temporary folder is
 /// the fallback for a machine that has no profile.
-pub fn log_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(base).join("CVSDesk").join("logs");
+        return PathBuf::from(base).join("CVSDesk");
     }
-    std::env::temp_dir().join("cvsdesk").join("logs")
+    std::env::temp_dir().join("cvsdesk")
+}
+
+/// The folder the program writes its diagnostics into.
+pub fn log_dir() -> PathBuf {
+    data_dir().join("logs")
 }
 
 /// The current log file.

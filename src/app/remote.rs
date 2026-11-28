@@ -4,17 +4,30 @@
 //! command slot, print into the console, or make the window wait. `cvs rlog -R` sends only
 //! names, so the transfer is small even for a folder with many files. The listing runs in
 //! this process through `engine::run`.
+//!
+//! One reply describes the whole subtree below the folder, so every folder it mentions is
+//! remembered. That is the cache in [`cvsdesk::server_cache`]: opening a child folder does
+//! not ask the server again, and a scan that outlives the folder it started in finishes in
+//! a background thread and still fills the cache.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use cvsdesk::cvs_client::engine::{self, CancelToken, Request, Sink};
 use cvsdesk::entries;
-use cvsdesk::remote::{Found, Listing};
+use cvsdesk::remote::{Found, Listing, Parser, Scan};
+use cvsdesk::server_cache;
+pub(super) use cvsdesk::server_cache::Cache;
 
 use crate::app::{App, RemoteState};
+
+/// How many scans may keep running after the folder they were started in is left. One is
+/// enough for the usual walk down and back up; the second covers a quick double step.
+const MAX_DETACHED: usize = 2;
+/// How often the cache file is written while the window is open.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
 
 /// One message from the worker.
 pub(super) enum Msg {
@@ -26,21 +39,23 @@ pub(super) enum Msg {
 /// A running `cvs rlog -R` and the channel that carries its lines back.
 pub(super) struct Loader {
     pub(super) rx: Receiver<Msg>,
+    /// The cache key of the folder this scan was started for.
+    pub(super) key: String,
+    pub(super) root: String,
     pub(super) repo: String,
     pub(super) seq: u64,
-    /// When the listing started, so its closing log line can say how long it took.
     started: Instant,
     cancel: CancelToken,
 }
 
 impl Loader {
-    pub(super) fn start(dir: &Path, repo: &str, seq: u64) -> Loader {
+    pub(super) fn start(dir: &Path, root: &str, repo: &str, seq: u64) -> Loader {
         let (tx, rx) = channel();
         let cancel = CancelToken::default();
         let worker_cancel = cancel.clone();
         let dir = dir.to_path_buf();
         let command_repo = repo.to_string();
-        log::debug!(target: "cvsdesk::remote", "phase=start");
+        log::debug!(target: "cvsdesk::remote", "phase=start seq={seq}");
 
         std::thread::spawn(move || {
             let mut sink = RemoteSink { tx };
@@ -66,11 +81,17 @@ impl Loader {
 
         Loader {
             rx,
+            key: server_cache::key(root, repo),
+            root: root.to_string(),
             repo: repo.to_string(),
             seq,
             started: Instant::now(),
             cancel,
         }
+    }
+
+    fn token(&self) -> CancelToken {
+        self.cancel.clone()
     }
 
     fn cancel(&mut self) {
@@ -82,6 +103,26 @@ impl Drop for Loader {
     fn drop(&mut self) {
         self.cancel();
     }
+}
+
+/// A scan that was left running while the window moved to another folder.
+pub(super) struct Detached {
+    key: String,
+    seq: u64,
+    token: CancelToken,
+    /// False when the user asked for a fresh read: the old result must not refill the
+    /// cache after Refresh cleared it.
+    accept: bool,
+}
+
+/// What a detached scan sent back once its worker ended.
+pub(super) struct Finished {
+    pub(super) root: String,
+    pub(super) repo: String,
+    pub(super) seq: u64,
+    pub(super) scan: Scan,
+    pub(super) outcome: Result<i32, String>,
+    pub(super) error: Option<String>,
 }
 
 /// The listing's sink: every line goes to the window's channel.
@@ -111,6 +152,792 @@ impl Sink for RemoteSink {
     }
 }
 
+impl App {
+    /// Show the repository names for this folder, from the cache when this window already
+    /// read them, otherwise in the background. A listing older than an hour is shown at
+    /// once and checked again; one older than a week is not used at all.
+    pub(super) fn start_remote_listing(&mut self) {
+        self.leave_remote_for_another_folder();
+        if !self.remote_enabled || self.taking_shot() {
+            return;
+        }
+        if !self.has_cvs || self.repository.trim().is_empty() {
+            return;
+        }
+        let key = server_cache::key(&self.root, &self.repository);
+        let now = server_cache::now();
+        if self.remote.as_ref().is_some_and(|loader| loader.key == key) {
+            // A command just re-read the folder and replaced the rows. Put the saved names
+            // back while the scan that is already running finishes.
+            if let Some(entry) = self.remote_cache.get(&key) {
+                if entry.is_usable(now) {
+                    self.apply_remote_partial(&entry.listing);
+                    self.remote_state = RemoteState::Loading;
+                }
+            }
+            return;
+        }
+        let checking = self
+            .detached
+            .iter()
+            .any(|scan| scan.key == key && scan.accept);
+        if let Some(entry) = self.remote_cache.get(&key) {
+            if entry.is_usable(now) {
+                if entry.complete {
+                    self.apply_remote_listing(entry.listing.clone());
+                } else {
+                    self.apply_remote_partial(&entry.listing);
+                }
+                if entry.complete && entry.is_fresh(now) && !checking {
+                    self.remote_state = RemoteState::Ready;
+                    log::debug!(
+                        target: "cvsdesk::remote",
+                        "phase=cache result=hit age_s={} names={}",
+                        entry.age(now),
+                        entry.listing.files.len() + entry.listing.dirs.len()
+                    );
+                    return;
+                }
+                self.remote_state = RemoteState::Loading;
+                log::debug!(
+                    target: "cvsdesk::remote",
+                    "phase=cache result={} age_s={} checking={}",
+                    if entry.complete { "stale" } else { "partial" },
+                    entry.age(now),
+                    checking
+                );
+                if checking {
+                    return;
+                }
+                self.start_remote_scan();
+                return;
+            }
+            self.remote_cache.remove(&key);
+            log::debug!(
+                target: "cvsdesk::remote",
+                "phase=cache result=expired age_s={}",
+                entry.age(now)
+            );
+        }
+        if checking {
+            self.remote_state = RemoteState::Loading;
+            return;
+        }
+        self.start_remote_scan();
+    }
+
+    /// Read the repository names again even when a listing is cached. The rows on screen
+    /// stay while the scan runs; the folder and every folder below it are forgotten first.
+    pub(super) fn refresh_remote_listing(&mut self) {
+        if !self.remote_enabled || self.taking_shot() {
+            return;
+        }
+        if !self.has_cvs || self.repository.trim().is_empty() {
+            return;
+        }
+        self.discard_remote_scans();
+        // A background read of an ancestor also covers this folder; its old names must not
+        // refill the cache after Refresh cleared it.
+        for scan in self.detached.drain(..) {
+            scan.token.cancel();
+        }
+        let removed = self
+            .remote_cache
+            .forget_subtree(&self.root, &self.repository);
+        log::info!(
+            target: "cvsdesk::remote",
+            "phase=refresh cached_removed={removed}"
+        );
+        if removed > 0 {
+            self.save_server_cache_now();
+        }
+        self.start_remote_scan();
+    }
+
+    /// A command that can change the names on the server has finished. The next read must
+    /// not bring back a file that was just committed as removed.
+    pub(super) fn forget_server_names(&mut self) {
+        if self.repository.trim().is_empty() {
+            return;
+        }
+        self.discard_remote_scans();
+        // A background read of an ancestor also holds this folder's old names; it must not
+        // put them back after the command changed them.
+        for scan in self.detached.drain(..) {
+            scan.token.cancel();
+        }
+        let removed = self
+            .remote_cache
+            .forget_subtree(&self.root, &self.repository);
+        log::info!(
+            target: "cvsdesk::remote",
+            "phase=forget cached_removed={removed}"
+        );
+        if removed > 0 {
+            self.save_server_cache_now();
+        }
+    }
+
+    /// Drop the running scan for this folder, if any. A scan for another folder is left
+    /// alone; it may still be filling that folder's cache.
+    fn discard_remote_scans(&mut self) {
+        let current = server_cache::key(&self.root, &self.repository);
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|loader| loader.key == current)
+        {
+            self.remote = None;
+            self.remote_parser = None;
+        }
+        self.remote_lines.clear();
+        self.remote_pending.clear();
+        self.remote_found = 0;
+        let keep: Vec<Detached> = self
+            .detached
+            .drain(..)
+            .filter(|scan| {
+                if scan.key == current {
+                    scan.token.cancel();
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        self.detached = keep;
+        self.remote_state = RemoteState::Off;
+    }
+
+    /// Move a scan for the folder just left into a background thread. The thread reads the
+    /// rest of the reply, harvests every folder it names, and hands the scan back.
+    fn detach_remote(&mut self) {
+        let Some(loader) = self.remote.take() else {
+            return;
+        };
+        let Some(parser) = self.remote_parser.take() else {
+            self.remote_lines.clear();
+            self.remote_pending.clear();
+            return;
+        };
+        let key = loader.key.clone();
+        let seq = loader.seq;
+        self.detached.push(Detached {
+            key,
+            seq,
+            token: loader.token(),
+            accept: true,
+        });
+        let tx = self.remote_done_tx.clone();
+        std::thread::spawn(move || {
+            let mut parser: Parser = parser;
+            let mut error: Option<String> = None;
+            let outcome = loop {
+                match loader.rx.recv() {
+                    Ok(Msg::Line(line)) => {
+                        if error.is_none() {
+                            error = cvsdesk::remote::error_line(std::slice::from_ref(&line))
+                                .map(str::to_string);
+                        }
+                        parser.push(&line);
+                    }
+                    Ok(Msg::Done(code)) => break Ok(code),
+                    Ok(Msg::Failed(message)) => break Err(message),
+                    Err(_) => break Err("the server listing stopped".into()),
+                }
+            };
+            let elapsed = loader.started.elapsed().as_millis();
+            let scan = parser.finish();
+            log::info!(
+                target: "cvsdesk::remote",
+                "phase=detach-end seq={} elapsed_ms={} folders={}",
+                loader.seq,
+                elapsed,
+                scan.folders.len()
+            );
+            let _ = tx.send(Finished {
+                root: loader.root.clone(),
+                repo: loader.repo.clone(),
+                seq: loader.seq,
+                scan,
+                outcome,
+                error,
+            });
+        });
+        log::info!(
+            target: "cvsdesk::remote",
+            "phase=detach seq={seq} running={}",
+            self.detached.len()
+        );
+        self.remote_lines.clear();
+        self.remote_pending.clear();
+        self.remote_found = 0;
+        self.remote_state = RemoteState::Off;
+        self.cap_detached();
+    }
+
+    /// Keep at most [`MAX_DETACHED`] background reads. The oldest is canceled; its result
+    /// is dropped, and the partial listing already in the cache stays.
+    fn cap_detached(&mut self) {
+        while self.detached.len() > MAX_DETACHED {
+            let old = self.detached.remove(0);
+            old.token.cancel();
+            log::debug!(target: "cvsdesk::remote", "phase=detach result=capped");
+        }
+    }
+
+    fn leave_remote_for_another_folder(&mut self) {
+        let Some(loader) = self.remote.as_ref() else {
+            return;
+        };
+        let current = server_cache::key(&self.root, &self.repository);
+        if loader.key != current {
+            self.detach_remote();
+        }
+    }
+
+    /// Stop showing the old folder's scan before its rows are replaced. A scan that was
+    /// running keeps going in the background.
+    pub(super) fn leave_remote(&mut self) {
+        self.detach_remote();
+        self.remote_state = RemoteState::Off;
+        self.remote_lines.clear();
+        self.remote_pending.clear();
+        self.remote_found = 0;
+    }
+
+    fn start_remote_scan(&mut self) {
+        // Dropping the old loader cancels a scan that is already running.
+        self.remote = None;
+        self.remote_seq = self.remote_seq.wrapping_add(1);
+        self.remote_lines.clear();
+        self.remote_pending.clear();
+        self.remote_found = 0;
+        self.remote_last_merge = Instant::now();
+        self.remote_state = RemoteState::Loading;
+        let root_path = entries::parse_cvsroot(&self.root).4;
+        self.remote_parser = Some(Parser::new(&self.repository, &root_path));
+        self.remote = Some(Loader::start(
+            &self.dir,
+            &self.root,
+            &self.repository,
+            self.remote_seq,
+        ));
+    }
+
+    /// Stop reading the repository names on the user's request. The names found so far
+    /// stay on screen; the status bar says the list is partial.
+    pub(super) fn stop_remote_listing(&mut self) {
+        if self.remote_state != RemoteState::Loading {
+            return;
+        }
+        self.remote_state = RemoteState::Stopped;
+        if let Some(parser) = self.remote_parser.take() {
+            let scan = parser.finish();
+            let root = self.root.clone();
+            let repo = self.repository.clone();
+            let seq = self.remote_seq;
+            self.remember_partial(&root, &repo, seq, &scan);
+            self.apply_remote_partial(&scan.listing);
+            self.remote = None;
+            self.remote_lines.clear();
+            self.remote_pending.clear();
+            let found = self.scope_counts().1;
+            self.status = format!("Server folder list stopped — {} found", found);
+            log::info!(
+                target: "cvsdesk::remote",
+                "phase=end result=stopped found={found}"
+            );
+            return;
+        }
+        let key = server_cache::key(&self.root, &self.repository);
+        if let Some(scan) = self.detached.iter().find(|scan| scan.key == key) {
+            scan.token.cancel();
+            let found = self.scope_counts().1;
+            self.status = format!("Server folder list stopped — {} found", found);
+            log::info!(
+                target: "cvsdesk::remote",
+                "phase=end result=stopped detached=true found={found}"
+            );
+            return;
+        }
+        self.status = "Server folder list stopped".into();
+    }
+
+    /// Take whatever the worker has said so far. Names are merged in small batches while
+    /// the scan runs; the complete listing is applied when it finishes.
+    pub(super) fn poll_remote(&mut self) {
+        self.poll_finished();
+        let (lines, finished, current) = {
+            let Some(loader) = self.remote.as_mut() else {
+                return;
+            };
+            let mut lines = Vec::new();
+            let mut finished: Option<Result<i32, String>> = None;
+            loop {
+                match loader.rx.try_recv() {
+                    Ok(Msg::Line(line)) => lines.push(line),
+                    Ok(Msg::Done(code)) => {
+                        finished = Some(Ok(code));
+                        break;
+                    }
+                    Ok(Msg::Failed(error)) => {
+                        finished = Some(Err(error));
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finished = Some(Err("the server listing stopped".into()));
+                        break;
+                    }
+                }
+            }
+            let current = loader.seq == self.remote_seq
+                && loader.repo == self.repository
+                && loader.root == self.root;
+            (lines, finished, current)
+        };
+        if !current {
+            if finished.is_some() {
+                log::debug!(target: "cvsdesk::remote", "phase=end result=stale");
+            }
+            return;
+        }
+        self.absorb_remote_lines(lines);
+        let Some(finished) = finished else {
+            self.merge_remote_batch_if_due();
+            return;
+        };
+
+        let loader = self.remote.take().expect("the loader was just borrowed");
+        let elapsed = loader.started.elapsed().as_millis();
+        let line_count = self.remote_lines.len();
+        let root_path = entries::parse_cvsroot(&loader.root).4;
+        let scan = self
+            .remote_parser
+            .take()
+            .map(|parser| parser.finish())
+            .unwrap_or_else(|| {
+                cvsdesk::remote::parse(&self.remote_lines, &loader.repo, &root_path)
+            });
+        let error = cvsdesk::remote::error_line(&self.remote_lines).map(str::to_string);
+        let missing = error.as_deref().is_some_and(is_missing_module);
+        let ok = matches!(&finished, Ok(0)) && error.is_none();
+        if ok {
+            self.remember_complete(&loader.root, &loader.repo, loader.seq, &scan);
+        } else if !missing {
+            self.remember_partial(&loader.root, &loader.repo, loader.seq, &scan);
+        } else {
+            self.remote_cache.forget_subtree(&loader.root, &loader.repo);
+        }
+
+        match &finished {
+            Ok(0) if error.is_none() => {
+                log::info!(
+                    target: "cvsdesk::remote",
+                    "phase=end code=0 found={} lines={} elapsed_ms={}",
+                    self.remote_found,
+                    line_count,
+                    elapsed
+                );
+                self.apply_remote_listing(scan.listing);
+            }
+            Ok(0) if missing => {
+                let error = error.unwrap_or_default();
+                log::warn!(
+                    target: "cvsdesk::remote",
+                    "phase=end code=0 result=cvs-error-missing lines={} elapsed_ms={}",
+                    line_count,
+                    elapsed
+                );
+                self.remote_pending.clear();
+                self.remote_lines.clear();
+                self.apply_remote_listing(Listing::default());
+                self.remote_state = RemoteState::Failed;
+                self.status = format!("Server list unavailable: {error}");
+            }
+            Ok(0) => {
+                let error = error.unwrap_or_default();
+                log::warn!(
+                    target: "cvsdesk::remote",
+                    "phase=end code=0 result=cvs-error lines={} elapsed_ms={}",
+                    line_count,
+                    elapsed
+                );
+                self.flush_remote_pending();
+                self.apply_remote_partial(&scan.listing);
+                self.remote_state = RemoteState::Failed;
+                self.status = format!("Server list unavailable: {error}");
+            }
+            Ok(code) => {
+                log::warn!(
+                    target: "cvsdesk::remote",
+                    "phase=end code={} result=error lines={} elapsed_ms={}",
+                    code,
+                    line_count,
+                    elapsed
+                );
+                self.flush_remote_pending();
+                self.apply_remote_partial(&scan.listing);
+                self.remote_state = RemoteState::Failed;
+                self.status = format!("Server list unavailable (cvs returned {})", code);
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "cvsdesk::remote",
+                    "phase=end result=engine-error lines={} elapsed_ms={}",
+                    line_count,
+                    elapsed
+                );
+                self.flush_remote_pending();
+                self.apply_remote_partial(&scan.listing);
+                self.remote_state = RemoteState::Failed;
+                self.status = format!("Server list unavailable: {}", error);
+            }
+        }
+        self.remote_lines.clear();
+    }
+
+    fn poll_finished(&mut self) {
+        loop {
+            let finished = match self.remote_done_rx.try_recv() {
+                Ok(finished) => finished,
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            };
+            self.handle_finished(finished);
+        }
+    }
+
+    /// A background scan ended. Cache what it found, and put it on screen when the reader
+    /// is still in (or has come back to) the folder it was started for.
+    pub(super) fn handle_finished(&mut self, finished: Finished) {
+        let key = server_cache::key(&finished.root, &finished.repo);
+        let Some(at) = self
+            .detached
+            .iter()
+            .position(|scan| scan.key == key && scan.seq == finished.seq)
+        else {
+            log::debug!(
+                target: "cvsdesk::remote",
+                "phase=detach-end result=dropped seq={}",
+                finished.seq
+            );
+            return;
+        };
+        let detached = self.detached.remove(at);
+        if !detached.accept {
+            return;
+        }
+        if self
+            .remote_cache
+            .peek(&key)
+            .is_some_and(|entry| entry.seq > finished.seq)
+        {
+            log::debug!(
+                target: "cvsdesk::remote",
+                "phase=detach-end result=older seq={}",
+                finished.seq
+            );
+            return;
+        }
+        let missing = finished.error.as_deref().is_some_and(is_missing_module);
+        let ok = matches!(&finished.outcome, Ok(0)) && finished.error.is_none();
+        let current = finished.root == self.root && finished.repo == self.repository;
+        if ok {
+            self.remember_complete(&finished.root, &finished.repo, finished.seq, &finished.scan);
+            if current && self.remote.is_none() {
+                self.apply_remote_listing(finished.scan.listing.clone());
+                self.remote_state = RemoteState::Ready;
+            }
+        } else if missing {
+            self.remote_cache
+                .forget_subtree(&finished.root, &finished.repo);
+            if current && self.remote.is_none() {
+                self.apply_remote_listing(Listing::default());
+                self.remote_state = RemoteState::Failed;
+                self.status = format!(
+                    "Server list unavailable: {}",
+                    finished.error.unwrap_or_default()
+                );
+            }
+        } else {
+            self.remember_partial(&finished.root, &finished.repo, finished.seq, &finished.scan);
+            if current && self.remote.is_none() {
+                let stopped = self.remote_state == RemoteState::Stopped;
+                self.apply_remote_partial(&finished.scan.listing);
+                if !stopped {
+                    self.remote_state = RemoteState::Failed;
+                    self.status = format!(
+                        "Server list unavailable: {}",
+                        finished
+                            .error
+                            .unwrap_or_else(|| "the server listing stopped".into())
+                    );
+                } else {
+                    self.status = format!(
+                        "Server folder list stopped — {} found",
+                        self.scope_counts().1
+                    );
+                }
+            }
+        }
+        log::info!(
+            target: "cvsdesk::remote",
+            "phase=detach-end seq={} ok={} current={} folders={}",
+            finished.seq,
+            ok,
+            current,
+            finished.scan.folders.len()
+        );
+    }
+
+    fn absorb_remote_lines(&mut self, lines: Vec<String>) {
+        for line in lines {
+            if let Some(parser) = self.remote_parser.as_mut() {
+                if let Some(found) = parser.push(&line) {
+                    self.remote_pending.push(found);
+                    self.remote_found += 1;
+                }
+            }
+            self.remote_lines.push(line);
+        }
+    }
+
+    fn merge_remote_batch_if_due(&mut self) {
+        if self.remote_pending.is_empty() || self.list_interacting {
+            return;
+        }
+        if self.remote_last_merge.elapsed() < Duration::from_millis(750)
+            && self.remote_pending.len() < 300
+        {
+            return;
+        }
+        self.flush_remote_pending();
+    }
+
+    fn flush_remote_pending(&mut self) {
+        if self.remote_pending.is_empty() {
+            return;
+        }
+        let count = self.remote_pending.len().min(2000);
+        let batch: Vec<Found> = self.remote_pending.drain(..count).collect();
+        self.apply_remote_names(&batch);
+        self.remote_last_merge = Instant::now();
+    }
+
+    /// Add names that arrived while the scan is running. The row at the top of the view
+    /// keeps its place through the next order rebuild.
+    pub(super) fn apply_remote_names(&mut self, names: &[Found]) {
+        if names.is_empty() {
+            return;
+        }
+        if cvsdesk::remote::add_new_rows(&mut self.rows, names) > 0 {
+            self.pending_scroll = self.list_anchor.clone();
+            self.order_dirty = true;
+        }
+    }
+
+    /// Apply the complete listing: add what is missing, drop names the repository no
+    /// longer has, and keep the selection on the same names.
+    pub(super) fn apply_remote_listing(&mut self, listing: Listing) {
+        let selected: HashSet<String> = self
+            .selected
+            .iter()
+            .filter_map(|index| self.rows.get(*index))
+            .map(|row| row.name.clone())
+            .collect();
+        let anchor = self
+            .anchor
+            .and_then(|index| self.rows.get(index))
+            .map(|row| row.name.clone());
+        if self.list_anchor.is_some() {
+            self.pending_scroll = self.list_anchor.clone();
+        }
+
+        let local = std::mem::take(&mut self.rows);
+        self.rows = cvsdesk::remote::merge_rows(local, &listing);
+        self.remote_state = RemoteState::Ready;
+        self.selected = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| selected.contains(&row.name))
+            .map(|(index, _)| index)
+            .collect();
+        self.anchor = anchor.and_then(|name| self.rows.iter().position(|row| row.name == name));
+        self.order_dirty = true;
+        self.state_dirty = true;
+        self.counts = self.count_states();
+        self.status = format!(
+            "{} file(s) in this folder",
+            self.rows.iter().filter(|row| !row.is_dir).count()
+        );
+        self.remote_found = listing.files.len() + listing.dirs.len();
+        self.remote_pending.clear();
+        self.remote_parser = None;
+        self.remote_lines.clear();
+    }
+
+    /// Add the names of a partial listing without dropping anything. Only a complete
+    /// listing may remove a row.
+    pub(super) fn apply_remote_partial(&mut self, listing: &Listing) {
+        let found: Vec<Found> = listing
+            .files
+            .iter()
+            .map(|name| Found {
+                name: name.clone(),
+                is_dir: false,
+            })
+            .chain(listing.dirs.iter().map(|name| Found {
+                name: name.clone(),
+                is_dir: true,
+            }))
+            .collect();
+        self.apply_remote_names(&found);
+    }
+
+    /// Store a finished scan for this folder and every folder below it, then drop cached
+    /// children the server no longer reported.
+    fn remember_complete(&mut self, root: &str, repo: &str, seq: u64, scan: &Scan) {
+        let now = server_cache::now();
+        let current = server_cache::key(root, repo);
+        if scan.listing.files.len() + scan.listing.dirs.len() > server_cache::MAX_NAMES {
+            return;
+        }
+        if !self.remote_cache.put_complete(
+            current.clone(),
+            scan.listing.clone(),
+            now,
+            seq,
+            Some(&current),
+        ) {
+            return;
+        }
+        let mut keep: HashSet<String> = HashSet::from([repo.to_string()]);
+        for (relative, listing) in &scan.folders {
+            let folder = join_repository(repo, relative);
+            keep.insert(folder.clone());
+            self.remote_cache.put_complete(
+                server_cache::key(root, &folder),
+                listing.clone(),
+                now,
+                seq,
+                Some(&current),
+            );
+        }
+        let pruned = self.remote_cache.retain_descendants(root, repo, &keep, seq);
+        log::info!(
+            target: "cvsdesk::remote",
+            "phase=cache result=complete folders={} pruned={pruned}",
+            scan.folders.len() + 1
+        );
+    }
+
+    /// Store the names a stopped scan found so far. A partial listing only grows.
+    fn remember_partial(&mut self, root: &str, repo: &str, seq: u64, scan: &Scan) {
+        let now = server_cache::now();
+        self.remote_cache.put_partial(
+            server_cache::key(root, repo),
+            scan.listing.clone(),
+            now,
+            seq,
+        );
+        for (relative, listing) in &scan.folders {
+            let folder = join_repository(repo, relative);
+            self.remote_cache.put_partial(
+                server_cache::key(root, &folder),
+                listing.clone(),
+                now,
+                seq,
+            );
+        }
+        log::info!(
+            target: "cvsdesk::remote",
+            "phase=cache result=partial folders={}",
+            scan.folders.len() + 1
+        );
+    }
+
+    /// What the server-name tooltip says about the cache.
+    pub(super) fn remote_cache_note(&self) -> String {
+        let key = server_cache::key(&self.root, &self.repository);
+        let Some(entry) = self.remote_cache.peek(&key) else {
+            return String::new();
+        };
+        let age = format_age(entry.age(server_cache::now()));
+        if entry.complete {
+            if entry.is_fresh(server_cache::now()) {
+                format!("Saved names read {age}. Refresh server list to check the server.")
+            } else {
+                format!("Saved names read {age}; checking the server now.")
+            }
+        } else {
+            format!("Partial saved names read {age}; checking the server now.")
+        }
+    }
+
+    /// Write the cache at most once a minute while the window is open. Called from the
+    /// frame logic; a clean close writes it again.
+    pub(super) fn save_server_cache_if_due(&mut self) {
+        if !self.remote_cache.is_dirty() || self.cache_saved.elapsed() < SAVE_EVERY {
+            return;
+        }
+        self.save_server_cache_now();
+    }
+
+    /// Write the cache now. A removal that follows a commit or Refresh is written at once,
+    /// so a crash cannot leave the removed name on disk for the next run.
+    pub(super) fn save_server_cache_now(&mut self) {
+        // The window tests build a folder that does not exist; they must not rewrite the
+        // user's real cache file.
+        if cfg!(test) {
+            return;
+        }
+        self.cache_saved = Instant::now();
+        self.remote_cache.prune_expired(server_cache::now());
+        if let Err(error) = self.remote_cache.save(&server_cache::cache_file()) {
+            log::warn!(
+                target: "cvsdesk::server-cache",
+                "phase=save result=error {}",
+                cvsdesk::diag::io_error(&error)
+            );
+        }
+    }
+}
+
+fn join_repository(repo: &str, relative: &str) -> String {
+    match (repo.trim_end_matches('/'), relative) {
+        ("", relative) => relative.to_string(),
+        (repo, "") => repo.to_string(),
+        (repo, relative) => format!("{}/{}", repo, relative),
+    }
+}
+
+fn is_missing_module(error: &str) -> bool {
+    error.contains("cannot find module")
+}
+
+/// "just now", "3 minutes ago", "2 hours ago", "4 days ago".
+fn format_age(seconds: u64) -> String {
+    if seconds < 60 {
+        "just now".to_string()
+    } else if seconds < 60 * 60 {
+        age_unit(seconds / 60, "minute")
+    } else if seconds < 24 * 60 * 60 {
+        age_unit(seconds / 3600, "hour")
+    } else {
+        age_unit(seconds / 86_400, "day")
+    }
+}
+
+fn age_unit(value: u64, name: &str) -> String {
+    if value == 1 {
+        format!("1 {name} ago")
+    } else {
+        format!("{value} {name}s ago")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +948,16 @@ mod tests {
     use cvsdesk::remote::{Found, Listing};
 
     use crate::app::tests::{app_with_rows, row};
+
+    fn cache(cache: &mut Cache, root: &str, repository: &str, entry: Listing, complete: bool) {
+        let key = server_cache::key(root, repository);
+        let now = server_cache::now();
+        if complete {
+            cache.put_complete(key, entry, now, 1, None);
+        } else {
+            cache.put_partial(key, entry, now, 1);
+        }
+    }
 
     #[test]
     fn server_names_arrive_without_waiting_for_the_whole_listing() {
@@ -223,12 +1060,15 @@ mod tests {
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
         app.remote_enabled = true;
-        app.remote_cache.put(
-            cache_key(&app.root, &app.repository),
+        cache(
+            &mut app.remote_cache,
+            &app.root,
+            &app.repository,
             Listing {
                 files: vec!["cached.txt".to_string()],
                 dirs: vec!["more".to_string()],
             },
+            true,
         );
 
         app.start_remote_listing();
@@ -237,6 +1077,83 @@ mod tests {
         assert_eq!(app.remote_state, RemoteState::Ready);
         assert!(app.rows.iter().any(|row| row.name == "cached.txt"));
         assert!(app.rows.iter().any(|row| row.name == "more"));
+    }
+
+    #[test]
+    fn a_stale_cached_listing_is_shown_before_the_check() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        let key = server_cache::key(&app.root, &app.repository);
+        let now = server_cache::now();
+        app.remote_cache.put_complete(
+            key,
+            Listing {
+                files: vec!["old.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            now - server_cache::FRESH_SECONDS - 1,
+            1,
+            None,
+        );
+
+        app.start_remote_listing();
+
+        assert!(app.rows.iter().any(|row| row.name == "old.txt"));
+        assert_eq!(app.remote_state, RemoteState::Loading);
+        assert!(app.remote.is_some(), "a stale listing is checked again");
+    }
+
+    #[test]
+    fn a_partial_listing_adds_names_and_never_removes_one() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.apply_remote_names(&[Found {
+            name: "kept.txt".to_string(),
+            is_dir: false,
+        }]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        cache(
+            &mut app.remote_cache,
+            &app.root,
+            &app.repository,
+            Listing {
+                files: vec!["new.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            false,
+        );
+
+        app.start_remote_listing();
+
+        assert!(app.rows.iter().any(|row| row.name == "kept.txt"));
+        assert!(app.rows.iter().any(|row| row.name == "new.txt"));
+    }
+
+    #[test]
+    fn a_listing_older_than_a_week_is_not_used() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        let key = server_cache::key(&app.root, &app.repository);
+        app.remote_cache.put_complete(
+            key.clone(),
+            Listing {
+                files: vec!["too-old.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            server_cache::now() - server_cache::MAX_AGE_SECONDS - 1,
+            1,
+            None,
+        );
+
+        app.start_remote_listing();
+
+        assert!(!app.rows.iter().any(|row| row.name == "too-old.txt"));
+        assert!(app.remote_cache.get(&key).is_none());
     }
 
     #[test]
@@ -261,14 +1178,305 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_keeps_only_the_newest_listings() {
-        let mut cache = Cache::default();
-        for index in 0..=Cache::LIMIT {
-            cache.put(format!("folder-{index}"), Listing::default());
+    fn a_complete_scan_caches_every_folder_in_the_reply() {
+        let mut app = app_with_rows(Vec::new());
+        let scan = Scan {
+            listing: Listing {
+                files: vec!["top.txt".to_string()],
+                dirs: vec!["sub".to_string()],
+            },
+            folders: vec![(
+                "sub".to_string(),
+                Listing {
+                    files: vec!["doc.txt".to_string()],
+                    dirs: Vec::new(),
+                },
+            )],
+        };
+        app.remember_complete(":pserver:ann@host:/repo", "sampleproj/docs", 1, &scan);
+
+        let child = app
+            .remote_cache
+            .get(&server_cache::key(
+                ":pserver:ann@host:/repo",
+                "sampleproj/docs/sub",
+            ))
+            .expect("the child folder came from the same reply");
+        assert_eq!(child.listing.files, vec!["doc.txt"]);
+        assert!(child.complete);
+    }
+
+    #[test]
+    fn a_complete_scan_drops_a_child_the_server_no_longer_reports() {
+        let mut app = app_with_rows(Vec::new());
+        let root = ":pserver:ann@host:/repo";
+        app.remote_cache.put_complete(
+            server_cache::key(root, "sampleproj/docs/child"),
+            Listing {
+                files: vec!["gone.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            server_cache::now(),
+            1,
+            None,
+        );
+        let scan = Scan {
+            listing: Listing {
+                files: Vec::new(),
+                dirs: vec!["sub".to_string()],
+            },
+            folders: vec![("sub".to_string(), Listing::default())],
+        };
+
+        app.remember_complete(root, "sampleproj/docs", 2, &scan);
+
+        assert!(app
+            .remote_cache
+            .get(&server_cache::key(root, "sampleproj/docs/child"))
+            .is_none());
+    }
+
+    #[test]
+    fn a_partial_scan_does_not_drop_a_child_the_server_has_not_reported_yet() {
+        let mut app = app_with_rows(Vec::new());
+        let root = ":pserver:ann@host:/repo";
+        let child = server_cache::key(root, "sampleproj/docs/child");
+        app.remote_cache.put_complete(
+            child.clone(),
+            Listing {
+                files: vec!["old.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            server_cache::now(),
+            1,
+            None,
+        );
+        let scan = Scan {
+            listing: Listing {
+                files: Vec::new(),
+                dirs: Vec::new(),
+            },
+            folders: Vec::new(),
+        };
+
+        app.remember_partial(root, "sampleproj/docs", 2, &scan);
+
+        assert!(app.remote_cache.get(&child).is_some());
+    }
+
+    #[test]
+    fn an_older_scan_does_not_replace_a_newer_cache_entry() {
+        let mut app = app_with_rows(Vec::new());
+        let root = ":pserver:ann@host:/repo";
+        let scan = Scan {
+            listing: Listing {
+                files: vec!["old.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            folders: Vec::new(),
+        };
+        app.remember_complete(root, "sampleproj/docs", 5, &scan);
+        let newer = app
+            .remote_cache
+            .get(&server_cache::key(root, "sampleproj/docs"))
+            .expect("the first scan was cached");
+
+        app.remember_complete(root, "sampleproj/docs", 4, &scan);
+
+        let entry = app
+            .remote_cache
+            .get(&server_cache::key(root, "sampleproj/docs"))
+            .expect("the entry is still there");
+        assert_eq!(entry.listing, newer.listing);
+    }
+
+    #[test]
+    fn a_finished_detached_scan_updates_the_open_folder() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        let key = server_cache::key(&app.root, &app.repository);
+        app.detached.push(Detached {
+            key,
+            seq: 3,
+            token: CancelToken::default(),
+            accept: true,
+        });
+
+        app.handle_finished(Finished {
+            root: app.root.clone(),
+            repo: app.repository.clone(),
+            seq: 3,
+            scan: Scan {
+                listing: Listing {
+                    files: vec!["late.txt".to_string()],
+                    dirs: Vec::new(),
+                },
+                folders: Vec::new(),
+            },
+            outcome: Ok(0),
+            error: None,
+        });
+
+        assert!(app.rows.iter().any(|row| row.name == "late.txt"));
+        assert_eq!(app.remote_state, RemoteState::Ready);
+        assert!(app.detached.is_empty());
+    }
+
+    #[test]
+    fn a_missing_module_drops_the_remote_rows() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.apply_remote_names(&[Found {
+            name: "gone.txt".to_string(),
+            is_dir: false,
+        }]);
+        let key = server_cache::key(&app.root, &app.repository);
+        app.detached.push(Detached {
+            key,
+            seq: 4,
+            token: CancelToken::default(),
+            accept: true,
+        });
+
+        app.handle_finished(Finished {
+            root: app.root.clone(),
+            repo: app.repository.clone(),
+            seq: 4,
+            scan: Scan::default(),
+            outcome: Ok(0),
+            error: Some("cvs rlog: cannot find module `sampleproj/docs'".to_string()),
+        });
+
+        assert!(!app.rows.iter().any(|row| row.name == "gone.txt"));
+        assert_eq!(app.remote_state, RemoteState::Failed);
+    }
+
+    #[test]
+    fn a_running_background_scan_is_not_started_again() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        let key = server_cache::key(&app.root, &app.repository);
+        cache(
+            &mut app.remote_cache,
+            &app.root,
+            &app.repository,
+            Listing {
+                files: vec!["cached.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            false,
+        );
+        app.detached.push(Detached {
+            key,
+            seq: 1,
+            token: CancelToken::default(),
+            accept: true,
+        });
+
+        app.start_remote_listing();
+
+        assert!(
+            app.remote.is_none(),
+            "the background scan is already running"
+        );
+        assert!(app.rows.iter().any(|row| row.name == "cached.txt"));
+        assert_eq!(app.remote_state, RemoteState::Loading);
+    }
+
+    #[test]
+    fn refreshing_forgets_the_folder_and_every_folder_below_it() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        let current = server_cache::key(&app.root, &app.repository);
+        let child = server_cache::key(&app.root, "sampleproj/docs/sub");
+        for key in [current.clone(), child.clone()] {
+            app.remote_cache
+                .put_complete(key, Listing::default(), server_cache::now(), 1, None);
         }
 
-        assert!(cache.get("folder-0").is_none());
-        assert!(cache.get(&format!("folder-{}", Cache::LIMIT)).is_some());
+        app.refresh_remote_listing();
+
+        assert!(app.remote_cache.get(&current).is_none());
+        assert!(app.remote_cache.get(&child).is_none());
+        assert!(app.remote.is_some(), "Refresh starts a new read");
+        assert_eq!(app.remote_state, RemoteState::Loading);
+    }
+
+    #[test]
+    fn an_older_detached_scan_does_not_replace_a_newer_entry() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        let newer = Scan {
+            listing: Listing {
+                files: vec!["new.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            folders: Vec::new(),
+        };
+        let root = app.root.clone();
+        let repo = app.repository.clone();
+        app.remember_complete(&root, &repo, 5, &newer);
+        let key = server_cache::key(&app.root, &app.repository);
+        app.detached.push(Detached {
+            key,
+            seq: 3,
+            token: CancelToken::default(),
+            accept: true,
+        });
+
+        app.handle_finished(Finished {
+            root: app.root.clone(),
+            repo: app.repository.clone(),
+            seq: 3,
+            scan: Scan {
+                listing: Listing {
+                    files: vec!["old.txt".to_string()],
+                    dirs: Vec::new(),
+                },
+                folders: Vec::new(),
+            },
+            outcome: Ok(0),
+            error: None,
+        });
+
+        assert!(!app.rows.iter().any(|row| row.name == "old.txt"));
+        let entry = app
+            .remote_cache
+            .get(&server_cache::key(&app.root, &app.repository))
+            .expect("the newer entry stays");
+        assert_eq!(entry.listing.files, vec!["new.txt"]);
+    }
+
+    #[test]
+    fn the_cache_note_says_when_the_names_were_read() {
+        let mut app = app_with_rows(Vec::new());
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_cache.put_complete(
+            server_cache::key(&app.root, &app.repository),
+            Listing::default(),
+            server_cache::now() - 120,
+            1,
+            None,
+        );
+
+        assert!(app.remote_cache_note().contains("2 minutes ago"));
+    }
+
+    #[test]
+    fn the_age_is_written_in_the_largest_useful_unit() {
+        assert_eq!(format_age(10), "just now");
+        assert_eq!(format_age(120), "2 minutes ago");
+        assert_eq!(format_age(3600), "1 hour ago");
+        assert_eq!(format_age(3 * 3600), "3 hours ago");
+        assert_eq!(format_age(4 * 86_400), "4 days ago");
     }
 
     #[test]
@@ -277,7 +1485,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let loader = Loader::start(&dir, "mod", 1);
+        let loader = Loader::start(&dir, "", "mod", 1);
         let mut failure = None;
         let mut code = None;
         loop {
@@ -299,325 +1507,5 @@ mod tests {
             "a folder without CVS must fail: failure={failure:?} code={code:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// One complete repository listing per folder, kept for this run of the window. A folder
-/// opened again shows its cached names at once; View > Refresh server list asks again.
-pub(super) struct Cache {
-    entries: HashMap<String, Listing>,
-    order: VecDeque<String>,
-}
-
-impl Cache {
-    const LIMIT: usize = 16;
-
-    pub(super) fn get(&mut self, key: &str) -> Option<Listing> {
-        let listing = self.entries.get(key)?.clone();
-        if let Some(at) = self.order.iter().position(|old| old == key) {
-            if let Some(old) = self.order.remove(at) {
-                self.order.push_back(old);
-            }
-        }
-        Some(listing)
-    }
-
-    pub(super) fn put(&mut self, key: String, listing: Listing) {
-        if self.entries.insert(key.clone(), listing).is_none() {
-            self.order.push_back(key);
-        }
-        while self.order.len() > Self::LIMIT {
-            if let Some(old) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
-        }
-    }
-}
-
-impl Default for Cache {
-    fn default() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-}
-
-/// The cache key: one repository folder under one root.
-pub(super) fn cache_key(root: &str, repository: &str) -> String {
-    format!("{}\n{}", root.trim(), repository.trim())
-}
-
-impl App {
-    /// Show the repository names for this folder, from the cache when this window already
-    /// read them, otherwise in the background.
-    pub(super) fn start_remote_listing(&mut self) {
-        self.cancel_remote();
-        if !self.remote_enabled || self.taking_shot() {
-            return;
-        }
-        if !self.has_cvs || self.repository.trim().is_empty() {
-            return;
-        }
-        let key = cache_key(&self.root, &self.repository);
-        if let Some(listing) = self.remote_cache.get(&key) {
-            self.apply_remote_listing(listing);
-            return;
-        }
-        self.start_remote_scan();
-    }
-
-    /// Read the repository names again even when a listing is cached. The rows on screen
-    /// stay while the scan runs.
-    pub(super) fn refresh_remote_listing(&mut self) {
-        if !self.remote_enabled || self.taking_shot() {
-            return;
-        }
-        if !self.has_cvs || self.repository.trim().is_empty() {
-            return;
-        }
-        self.start_remote_scan();
-    }
-
-    fn start_remote_scan(&mut self) {
-        // Dropping the old loader cancels a scan that is already running.
-        self.remote = None;
-        self.remote_seq = self.remote_seq.wrapping_add(1);
-        self.remote_lines.clear();
-        self.remote_pending.clear();
-        self.remote_found = 0;
-        self.remote_last_merge = Instant::now();
-        self.remote_state = RemoteState::Loading;
-        let root_path = entries::parse_cvsroot(&self.root).4;
-        self.remote_parser = Some(cvsdesk::remote::Parser::new(&self.repository, &root_path));
-        self.remote = Some(Loader::start(&self.dir, &self.repository, self.remote_seq));
-    }
-
-    /// Drop the running listing, if any. `Loader::drop` cancels its worker.
-    pub(super) fn cancel_remote(&mut self) {
-        if self.remote.is_some() {
-            log::debug!(target: "cvsdesk::remote", "phase=end result=cancelled");
-        }
-        self.remote = None;
-        self.remote_parser = None;
-        self.remote_pending.clear();
-        self.remote_lines.clear();
-        self.remote_found = 0;
-        self.remote_state = RemoteState::Off;
-    }
-
-    /// Stop reading the repository names on the user's request. The names found so far
-    /// stay on screen; the status bar says the list is partial.
-    pub(super) fn stop_remote_listing(&mut self) {
-        if self.remote_state != RemoteState::Loading {
-            return;
-        }
-        self.remote = None;
-        self.remote_parser = None;
-        self.remote_lines.clear();
-        self.flush_remote_pending();
-        self.remote_state = RemoteState::Stopped;
-        log::info!(
-            target: "cvsdesk::remote",
-            "phase=end result=stopped found={}",
-            self.remote_found
-        );
-        self.status = format!("Server folder list stopped — {} found", self.remote_found);
-    }
-
-    /// Take whatever the worker has said so far. Names are merged in small batches while
-    /// the scan runs; the complete listing is applied when it finishes.
-    pub(super) fn poll_remote(&mut self) {
-        let (lines, finished, current) = {
-            let Some(loader) = self.remote.as_mut() else {
-                return;
-            };
-            let mut lines = Vec::new();
-            let mut finished: Option<Result<i32, String>> = None;
-            loop {
-                match loader.rx.try_recv() {
-                    Ok(Msg::Line(line)) => lines.push(line),
-                    Ok(Msg::Done(code)) => {
-                        finished = Some(Ok(code));
-                        break;
-                    }
-                    Ok(Msg::Failed(error)) => {
-                        finished = Some(Err(error));
-                        break;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        finished = Some(Err("the server listing stopped".into()));
-                        break;
-                    }
-                }
-            }
-            let current = loader.seq == self.remote_seq && loader.repo == self.repository;
-            (lines, finished, current)
-        };
-        if !current {
-            if finished.is_some() {
-                log::debug!(target: "cvsdesk::remote", "phase=end result=stale");
-            }
-            return;
-        }
-        self.absorb_remote_lines(lines);
-        let Some(finished) = finished else {
-            self.merge_remote_batch_if_due();
-            return;
-        };
-
-        let loader = self.remote.take().expect("the loader was just borrowed");
-        let elapsed = loader.started.elapsed().as_millis();
-        let line_count = self.remote_lines.len();
-        let root_path = entries::parse_cvsroot(&self.root).4;
-        let listing = self
-            .remote_parser
-            .take()
-            .map(|parser| parser.finish())
-            .unwrap_or_else(|| {
-                cvsdesk::remote::parse(&self.remote_lines, &loader.repo, &root_path)
-            });
-        match finished {
-            Ok(0) => {
-                let error = cvsdesk::remote::error_line(&self.remote_lines).map(str::to_string);
-                if let Some(error) = error {
-                    log::warn!(
-                        target: "cvsdesk::remote",
-                        "phase=end code=0 result=cvs-error lines={} elapsed_ms={}",
-                        line_count,
-                        elapsed
-                    );
-                    self.flush_remote_pending();
-                    self.remote_state = RemoteState::Failed;
-                    self.status = format!("Server list unavailable: {}", error);
-                } else {
-                    log::info!(
-                        target: "cvsdesk::remote",
-                        "phase=end code=0 found={} lines={} elapsed_ms={}",
-                        self.remote_found,
-                        line_count,
-                        elapsed
-                    );
-                    self.apply_remote_listing(listing);
-                }
-            }
-            Ok(code) => {
-                log::warn!(
-                    target: "cvsdesk::remote",
-                    "phase=end code={} result=error lines={} elapsed_ms={}",
-                    code,
-                    line_count,
-                    elapsed
-                );
-                self.flush_remote_pending();
-                self.remote_state = RemoteState::Failed;
-                self.status = format!("Server list unavailable (cvs returned {})", code);
-            }
-            Err(error) => {
-                log::warn!(
-                    target: "cvsdesk::remote",
-                    "phase=end result=engine-error lines={} elapsed_ms={}",
-                    line_count,
-                    elapsed
-                );
-                self.flush_remote_pending();
-                self.remote_state = RemoteState::Failed;
-                self.status = format!("Server list unavailable: {}", error);
-            }
-        }
-        self.remote_lines.clear();
-    }
-
-    fn absorb_remote_lines(&mut self, lines: Vec<String>) {
-        for line in lines {
-            if let Some(parser) = self.remote_parser.as_mut() {
-                if let Some(found) = parser.push(&line) {
-                    self.remote_pending.push(found);
-                    self.remote_found += 1;
-                }
-            }
-            self.remote_lines.push(line);
-        }
-    }
-
-    fn merge_remote_batch_if_due(&mut self) {
-        if self.remote_pending.is_empty() || self.list_interacting {
-            return;
-        }
-        if self.remote_last_merge.elapsed() < Duration::from_millis(750)
-            && self.remote_pending.len() < 300
-        {
-            return;
-        }
-        self.flush_remote_pending();
-    }
-
-    fn flush_remote_pending(&mut self) {
-        if self.remote_pending.is_empty() {
-            return;
-        }
-        let count = self.remote_pending.len().min(2000);
-        let batch: Vec<Found> = self.remote_pending.drain(..count).collect();
-        self.apply_remote_names(&batch);
-        self.remote_last_merge = Instant::now();
-    }
-
-    /// Add names that arrived while the scan is running. The row at the top of the view
-    /// keeps its place through the next order rebuild.
-    pub(super) fn apply_remote_names(&mut self, names: &[Found]) {
-        if names.is_empty() {
-            return;
-        }
-        if cvsdesk::remote::add_new_rows(&mut self.rows, names) > 0 {
-            self.pending_scroll = self.list_anchor.clone();
-            self.order_dirty = true;
-        }
-    }
-
-    /// Apply the complete listing: add what is missing, drop names the repository no
-    /// longer has, and keep the selection on the same names. The listing is cached for
-    /// the next visit to this folder.
-    pub(super) fn apply_remote_listing(&mut self, listing: Listing) {
-        let selected: HashSet<String> = self
-            .selected
-            .iter()
-            .filter_map(|index| self.rows.get(*index))
-            .map(|row| row.name.clone())
-            .collect();
-        let anchor = self
-            .anchor
-            .and_then(|index| self.rows.get(index))
-            .map(|row| row.name.clone());
-        if self.list_anchor.is_some() {
-            self.pending_scroll = self.list_anchor.clone();
-        }
-
-        let local = std::mem::take(&mut self.rows);
-        self.rows = cvsdesk::remote::merge_rows(local, &listing);
-        self.remote_state = RemoteState::Ready;
-        self.selected = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| selected.contains(&row.name))
-            .map(|(index, _)| index)
-            .collect();
-        self.anchor = anchor.and_then(|name| self.rows.iter().position(|row| row.name == name));
-        self.order_dirty = true;
-        self.state_dirty = true;
-        self.counts = self.count_states();
-        self.status = format!(
-            "{} file(s) in this folder",
-            self.rows.iter().filter(|row| !row.is_dir).count()
-        );
-        self.remote_found = listing.files.len() + listing.dirs.len();
-        self.remote_pending.clear();
-        self.remote_parser = None;
-        self.remote_lines.clear();
-        if !self.repository.trim().is_empty() {
-            self.remote_cache
-                .put(cache_key(&self.root, &self.repository), listing);
-        }
     }
 }

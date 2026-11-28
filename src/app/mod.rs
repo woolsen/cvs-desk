@@ -3,13 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::Instant;
 
 use cvsdesk::cvs::{Msg, Runner};
 use cvsdesk::demo;
 use cvsdesk::entries::{self, Row, State};
 use cvsdesk::prefs::Prefs;
+use cvsdesk::server_cache;
 
 use crate::app::dialogs::checkout::{CheckoutMemory, PendingCheckout};
 #[cfg(debug_assertions)]
@@ -224,8 +225,17 @@ pub(crate) struct App {
     remote_last_merge: Instant,
     /// Direct repository names found so far, for the progress label.
     remote_found: usize,
-    /// The last complete listing for each folder, kept for this run of the window.
+    /// The last complete or partial listing for each folder, kept for this run and the
+    /// next ones. A `Cache` loaded from disk starts with the last week's names.
     remote_cache: remote::Cache,
+    /// Background scans that outlived the folder they were started in.
+    remote_done_tx: Sender<remote::Finished>,
+    remote_done_rx: Receiver<remote::Finished>,
+    detached: Vec<remote::Detached>,
+    /// When the cache file was last written, so one scan does not write it every time.
+    cache_saved: Instant,
+    /// True when the running command can change the names the repository holds.
+    names_after_command: bool,
     /// The row at the top of the list and the pixels of it above the viewport. A batch
     /// of names restores this row instead of moving what the reader is looking at.
     list_anchor: Option<(String, f32)>,
@@ -382,6 +392,15 @@ impl App {
         if prefs.log_debug && cvsdesk::diag::enable_debug_unless_explicit() {
             log::info!(target: "cvsdesk::settings", "level=debug source=preference");
         }
+        // The names a previous run read are the first thing a folder shows; a folder older
+        // than a week is forgotten by the cache itself. The window tests never read the
+        // user's real cache file.
+        let remote_cache = if cfg!(test) {
+            server_cache::Cache::default()
+        } else {
+            server_cache::Cache::load(&server_cache::cache_file(), server_cache::now())
+        };
+        let (remote_done_tx, remote_done_rx) = channel();
         // A folder named on the command line wins; without one, reopen the folder the
         // window showed when it last closed; without that, the sample folder as before.
         let (dir, source) = match start {
@@ -439,7 +458,12 @@ impl App {
             remote_pending: Vec::new(),
             remote_last_merge: Instant::now(),
             remote_found: 0,
-            remote_cache: remote::Cache::default(),
+            remote_cache,
+            remote_done_tx,
+            remote_done_rx,
+            detached: Vec::new(),
+            cache_saved: Instant::now(),
+            names_after_command: false,
             list_anchor: None,
             pending_scroll: None,
             list_interacting: false,
@@ -538,7 +562,7 @@ impl App {
     /// Read another folder from scratch. Only a folder change and an explicit Reload use
     /// this: the old rows go first so they can never be shown under the new address.
     fn reload(&mut self) {
-        self.cancel_remote();
+        self.leave_remote();
         self.rows.clear();
         self.notes.clear();
         // The old root must never label the folder being read; it comes back with the
@@ -712,6 +736,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.save_server_cache_if_due();
         #[cfg(debug_assertions)]
         self.shot_tick(ctx);
         if self.loading.is_some()
@@ -735,6 +760,7 @@ impl eframe::App for App {
             let _ = Prefs::remember_last_dir(&self.dir);
             let _ = self.prefs.remember_view();
             let _ = self.prefs.remember_roots();
+            self.save_server_cache_now();
         }
     }
 }

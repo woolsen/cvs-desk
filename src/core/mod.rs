@@ -11,6 +11,7 @@ pub mod graph;
 pub mod history;
 pub mod prefs;
 pub mod remote;
+pub mod server_cache;
 pub mod sidediff;
 pub mod tags;
 pub mod temp;

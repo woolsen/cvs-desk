@@ -10,6 +10,7 @@ use cvsdesk::cvs::{Cmd, CommandRequest, Msg, Runner};
 use cvsdesk::entries::{self, Origin, Row, State};
 use cvsdesk::prefs::Prefs;
 use cvsdesk::remote::Listing;
+use cvsdesk::server_cache;
 use cvsdesk::tags::TagInfo;
 
 use super::actions::{parse_probe, remove_remote_entry, working_record, write_remote_entry};
@@ -42,6 +43,7 @@ pub(super) fn row(name: &str, is_dir: bool) -> Row {
 
 pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
     let dir = PathBuf::from("C:\\work");
+    let (remote_done_tx, remote_done_rx) = channel();
     App {
         address: dir.display().to_string(),
         address_editing: false,
@@ -85,6 +87,11 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         remote_last_merge: Instant::now(),
         remote_found: 0,
         remote_cache: super::remote::Cache::default(),
+        remote_done_tx,
+        remote_done_rx,
+        detached: Vec::new(),
+        cache_saved: Instant::now(),
+        names_after_command: false,
         list_anchor: None,
         pending_scroll: None,
         list_interacting: false,
@@ -1617,6 +1624,44 @@ fn a_write_command_refreshes_in_place_and_keeps_the_selection() {
     assert_eq!(app.anchor, Some(1), "the Shift anchor follows too");
     assert_eq!(app.rows.len(), 2);
     assert!(app.loading.is_none());
+}
+
+#[test]
+fn a_commit_that_finished_drops_the_saved_server_names_before_the_read() {
+    let mut app = app_with_rows(vec![row("a.txt", false)]);
+    app.root = ":pserver:ann@host:/repo".to_string();
+    app.repository = "sampleproj/docs".to_string();
+    let current = server_cache::key(&app.root, &app.repository);
+    let child = server_cache::key(&app.root, "sampleproj/docs/sub");
+    for key in [child.clone(), current.clone()] {
+        app.remote_cache.put_complete(
+            key,
+            Listing {
+                files: vec!["gone.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            server_cache::now(),
+            1,
+            None,
+        );
+    }
+
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    app.refresh_after_command = true;
+    app.names_after_command = true;
+    tx.send(Msg::Done(0)).unwrap();
+    app.poll();
+
+    assert!(
+        app.remote_cache.get(&current).is_none(),
+        "a commit that removed a file must not let the old name come back"
+    );
+    assert!(
+        app.remote_cache.get(&child).is_none(),
+        "the folders below are read again by the same scan"
+    );
+    assert!(app.loading.is_some(), "the folder is read again");
 }
 
 #[test]

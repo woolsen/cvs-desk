@@ -11,6 +11,12 @@ All notable changes to CVS Desk are recorded here. The format follows
 - **Help > Check for Updates** reads the latest release from GitHub, downloads the package
   with a progress bar, checks it against `SHA256SUMS.txt`, and replaces the two programs in
   place. The window offers a restart, and the next start deletes the replaced image.
+- The repository names a folder shows are kept for a week in
+  `%LOCALAPPDATA%\CVSDesk\server-names.toml`. A folder read less than an hour ago opens
+  from the file; an older one is shown at once and checked again in the background. One
+  `rlog -R` reply now fills the cache for every folder below it, and a scan that outlives
+  the folder keeps running. **Refresh server list** still asks again, and a successful
+  update or commit drops the saved names so a removed file cannot come back.
 
 ## [0.1.1] - 2026-11-28
 

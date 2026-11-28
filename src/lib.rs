@@ -11,6 +11,8 @@
 //! | [`prefs`] | the settings, kept in one text file beside the program |
 //! | [`graph`] | reading `cvs log` and drawing a file's revisions |
 //! | [`history`] | a file's full log: tags, branches, previous revisions |
+//! | [`remote`] | the repository names one `rlog -R` reply holds |
+//! | [`server_cache`] | those names, kept for a week and reused by every folder below |
 //! | [`demo`] | a sample working folder, so the program can be tried with no server |
 //! | [`util`] | small shared helpers |
 //! | [`client`] | the `cvs` command-line client this project also builds |
@@ -34,6 +36,7 @@ pub use core::graph;
 pub use core::history;
 pub use core::prefs;
 pub use core::remote;
+pub use core::server_cache;
 pub use core::sidediff;
 pub use core::tags;
 pub use core::temp;
