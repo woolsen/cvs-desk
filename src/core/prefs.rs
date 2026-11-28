@@ -103,13 +103,11 @@ pub struct Prefs {
     pub recent_roots: Vec<String>,
 
     // External programs
-    pub settings_folder: String,
     /// The folder the window showed when it last closed, so the next start opens it.
     pub last_dir: String,
     pub viewer: String,
     pub helper: String,
     pub browser: String,
-    pub extdiff: String,
 
     // CVS
     pub quiet: bool,
@@ -117,7 +115,6 @@ pub struct Prefs {
     pub prune: bool,
     pub iso_convert: bool,
     pub checkout_ro: bool,
-    pub diff_ext: bool,
     pub unix_lf: bool,
     pub keep_editors: bool,
     pub z_level: i32,
@@ -160,19 +157,16 @@ impl Default for Prefs {
             cvsroot: String::new(),
             recent_roots: Vec::new(),
 
-            settings_folder: "".into(),
             last_dir: String::new(),
             viewer: "notepad.exe".into(),
             helper: "".into(),
             browser: "".into(),
-            extdiff: "".into(),
 
             quiet: true,
             z9: true,
             prune: false,
             iso_convert: false,
             checkout_ro: false,
-            diff_ext: false,
             unix_lf: false,
             keep_editors: false,
             z_level: 9,
@@ -250,8 +244,6 @@ impl Prefs {
         table.insert("P_ProxyHost".into(), text(&self.proxy_host));
         table.insert("P_ProxyPort".into(), text(&self.proxy_port));
         table.insert("P_Editor".into(), text(&self.viewer));
-        table.insert("P_DiffUseExtDiff".into(), Value::Boolean(self.diff_ext));
-        table.insert("P_ExtDiff".into(), text(&self.extdiff));
         table.insert("P_UnifiedDiff".into(), Value::Boolean(self.unified));
         table.insert("P_IgnoreCase".into(), Value::Boolean(self.ignore_case));
         table.insert("P_NoWhiteSpace".into(), Value::Boolean(self.no_whitespace));
@@ -440,8 +432,6 @@ impl Prefs {
                 "P_ProxyHost" => set_text(&mut p.proxy_host, value),
                 "P_ProxyPort" => set_text(&mut p.proxy_port, value),
                 "P_Editor" => set_text(&mut p.viewer, value),
-                "P_DiffUseExtDiff" => set_flag(&mut p.diff_ext, value),
-                "P_ExtDiff" => set_text(&mut p.extdiff, value),
                 "P_UnifiedDiff" => set_flag(&mut p.unified, value),
                 "P_IgnoreCase" => set_flag(&mut p.ignore_case, value),
                 "P_NoWhiteSpace" => set_flag(&mut p.no_whitespace, value),
@@ -547,8 +537,6 @@ impl Prefs {
                 "P_ProxyHost" => p.proxy_host = value.to_string(),
                 "P_ProxyPort" => p.proxy_port = value.to_string(),
                 "P_Editor" => p.viewer = value.to_string(),
-                "P_DiffUseExtDiff" => p.diff_ext = flag,
-                "P_ExtDiff" => p.extdiff = value.to_string(),
                 "P_UnifiedDiff" => p.unified = flag,
                 "P_IgnoreCase" => p.ignore_case = flag,
                 "P_NoWhiteSpace" => p.no_whitespace = flag,

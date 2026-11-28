@@ -73,10 +73,6 @@ pub(super) fn show(
                             ui.label("Browser:");
                             ui.text_edit_singleline(&mut draft.browser);
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("External diff:");
-                            ui.text_edit_singleline(&mut draft.extdiff);
-                        });
                         ui.checkbox(&mut draft.word_wrap_log, "Wrap long log messages");
                     }
                     2 => {
@@ -112,15 +108,6 @@ pub(super) fn show(
                                 .desired_width(f32::INFINITY),
                         );
                         ui.separator();
-                        ui.checkbox(
-                            &mut draft.diff_ext,
-                            "Use an external diff program instead of cvs diff",
-                        );
-                        ui.add_enabled(
-                            draft.diff_ext,
-                            egui::TextEdit::singleline(&mut draft.settings_folder)
-                                .hint_text("folder the external diff program runs in"),
-                        );
                         ui.checkbox(
                             &mut draft.keep_editors,
                             "Keep an editor open on added files (cvs edit)",
