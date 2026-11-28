@@ -595,7 +595,7 @@ impl App {
             let (local, remote) = self.scope_counts();
             for (scope, label, count) in [
                 (ViewScope::WorkingCopy, "Local", local),
-                (ViewScope::NotCheckedOut, "Not checked out", remote),
+                (ViewScope::NotCheckedOut, "On server", remote),
                 (ViewScope::All, "All names", local + remote),
             ] {
                 if ui
@@ -688,14 +688,14 @@ impl App {
     fn ui_filter_row(&mut self, ui: &mut egui::Ui) {
         let (_, remote) = self.scope_counts();
         let remote_label = match self.remote_state {
-            RemoteState::Off => "Not checked out (—)".to_string(),
+            RemoteState::Off => "On server (—)".to_string(),
             RemoteState::Loading if self.remote_found > 0 => {
-                format!("Not checked out (checking… {})", self.remote_found)
+                format!("On server (checking… {})", self.remote_found)
             }
-            RemoteState::Loading => "Not checked out (checking…)".to_string(),
-            RemoteState::Ready => format!("Not checked out ({remote})"),
-            RemoteState::Stopped => format!("Not checked out ({remote} partial)"),
-            RemoteState::Failed => "Not checked out (unavailable)".to_string(),
+            RemoteState::Loading => "On server (checking…)".to_string(),
+            RemoteState::Ready => format!("On server ({remote})"),
+            RemoteState::Stopped => format!("On server ({remote}, partial)"),
+            RemoteState::Failed => "On server (unavailable)".to_string(),
         };
         let mut chosen = None;
         ui.horizontal(|ui| {
@@ -718,7 +718,7 @@ impl App {
                     remote_label,
                 )
                 .on_hover_text(
-                    "Repository names that are not in this folder. Read with rlog -R for this folder only.",
+                    "Names the server has in this folder that this checkout does not. Read with rlog -R for this folder only.",
                 )
                 .clicked()
             {
@@ -993,7 +993,7 @@ impl App {
                         let mut tip = if r.is_dir {
                             if remote {
                                 format!(
-                                    "{}\nDouble-click to create this empty folder (files are not checked out)",
+                                    "{}\nDouble-click to create this empty folder; its files stay on the server",
                                     r.name
                                 )
                             } else {
@@ -1027,16 +1027,41 @@ impl App {
                             egui::pos2(name_x, rect.top()),
                             egui::pos2(name_x + g.name_w, rect.bottom()),
                         );
+                        // A server row ends its name with a cloud. The name gives up
+                        // room for the cloud, so a long name truncates instead of
+                        // pushing the cloud into the state column.
+                        let cloud_w = if remote {
+                            icons::SERVER_GAP + icons::SERVER_SIZE
+                        } else {
+                            0.0
+                        };
+                        let shown = truncate_columns(
+                            display_name(&r.name, r.is_dir),
+                            ((g.name_w - cloud_w) / cell) as usize,
+                        );
+                        let name_width = painter
+                            .layout_no_wrap(shown.clone(), body.clone(), color)
+                            .size()
+                            .x;
                         painter.with_clip_rect(clip).text(
                             egui::pos2(name_x, rect.center().y),
                             egui::Align2::LEFT_CENTER,
-                            truncate_columns(
-                                display_name(&r.name, r.is_dir),
-                                (g.name_w / cell) as usize,
-                            ),
+                            shown,
                             body.clone(),
                             color,
                         );
+                        if remote {
+                            painter.with_clip_rect(clip).text(
+                                egui::pos2(
+                                    name_x + name_width + icons::SERVER_GAP,
+                                    rect.center().y,
+                                ),
+                                egui::Align2::LEFT_CENTER,
+                                icons::SERVER,
+                                fonts::icon_font(icons::SERVER_SIZE),
+                                color,
+                            );
+                        }
                         let put = |txt: &str, x: f32, w: f32, color: egui::Color32| {
                             painter.text(
                                 egui::pos2(x, rect.center().y),
@@ -1183,7 +1208,7 @@ impl App {
                     return;
                 }
                 if row.origin == Origin::Remote {
-                    self.status = "The selected file is not checked out; check it out first".into();
+                    self.status = "The selected file is on the server; check it out first".into();
                     return;
                 }
                 let name = row.name.clone();
@@ -1212,7 +1237,7 @@ impl App {
                     return;
                 };
                 if row.origin == Origin::Remote {
-                    self.status = "The selected item is not checked out; check it out first".into();
+                    self.status = "The selected item is on the server; check it out first".into();
                     return;
                 }
                 let name = row.name.clone();
@@ -2016,6 +2041,32 @@ mod tests {
             text_pos(&frame, "Sticky tag").is_none(),
             "the tag has no column of its own"
         );
+    }
+
+    #[test]
+    fn a_server_row_shows_a_cloud_after_its_name() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.apply_remote_listing(cvsdesk::remote::Listing {
+            files: vec!["server.txt".to_string()],
+            dirs: Vec::new(),
+        });
+
+        let frame = run_list(&ctx, &mut app, Vec::new());
+        let name = text_pos(&frame, "server.txt").expect("the server row is on screen");
+        let cloud = text_pos(&frame, icons::SERVER).expect("the server row carries a cloud");
+
+        assert!(cloud.x > name.x, "the cloud sits after the name");
+        assert!(
+            (cloud.y - name.y).abs() < 4.0,
+            "the cloud stays on the name's line: {cloud:?} vs {name:?}"
+        );
+        assert!(text_pos(&frame, "local.txt").is_some());
+        let clouds = output_texts(&frame)
+            .into_iter()
+            .filter(|(text, _)| text == icons::SERVER)
+            .count();
+        assert_eq!(clouds, 1, "only a server row carries a cloud");
     }
 
     #[test]

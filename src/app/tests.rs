@@ -894,7 +894,7 @@ fn a_listing_marks_the_remote_side_ready() {
 
     assert_eq!(app.remote_state, RemoteState::Ready);
     assert_eq!(app.scope_counts(), (1, 1));
-    assert_eq!(app.remote_status_label(), "1 not checked out");
+    assert_eq!(app.remote_status_label(), "1 on server");
 }
 
 #[test]
@@ -947,7 +947,7 @@ fn a_server_only_selection_does_not_run_a_local_command() {
     app.cvs_command(Cmd::Update);
 
     assert!(app.rx.is_none(), "no cvs command should have started");
-    assert!(app.status.contains("not checked out"), "{}", app.status);
+    assert!(app.status.contains("on the server"), "{}", app.status);
 }
 
 #[test]
@@ -977,7 +977,7 @@ fn a_server_only_selection_does_not_open_a_commit_dialog() {
     app.open_commit_dialog(String::new());
 
     assert!(app.dialog.is_none());
-    assert!(app.status.contains("not checked out"), "{}", app.status);
+    assert!(app.status.contains("on the server"), "{}", app.status);
 }
 
 #[test]

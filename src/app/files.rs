@@ -27,7 +27,7 @@ impl FilterPreset {
             Self::WorkingCopy => "Local",
             Self::MyChanges => "My changes",
             Self::NeedsAttention => "Needs attention",
-            Self::NotCheckedOut => "Not checked out",
+            Self::NotCheckedOut => "On server",
             Self::Untracked => "Untracked",
             Self::AllNames => "All names",
             Self::Custom => "Custom",
@@ -54,7 +54,7 @@ impl Default for Filters {
     fn default() -> Self {
         Self {
             // A folder opens with every name in it: the working copy's rows together
-            // with the repository's not checked out files.
+            // with the repository's server-only files.
             scope: ViewScope::All,
             unchanged: true,
             changed: true,
@@ -547,13 +547,13 @@ impl App {
     pub(super) fn remote_status_label(&self) -> String {
         let (_, remote) = self.scope_counts();
         match self.remote_state {
-            RemoteState::Off => "Not checked out: unavailable".to_string(),
+            RemoteState::Off => "Server names not loaded".to_string(),
             RemoteState::Loading if self.remote_found > 0 => {
                 format!("Checking server… {} found", self.remote_found)
             }
             RemoteState::Loading => "Checking server…".to_string(),
-            RemoteState::Ready => format!("{remote} not checked out"),
-            RemoteState::Stopped => format!("{remote} not checked out (partial)"),
+            RemoteState::Ready => format!("{remote} on server"),
+            RemoteState::Stopped => format!("{remote} on server (partial)"),
             RemoteState::Failed => "Server list unavailable".to_string(),
         }
     }
@@ -599,7 +599,7 @@ impl App {
     }
 
     /// The selected names that exist in the working copy and are visible. Commands such
-    /// as update, commit or edit must not be given a name that is not checked out or
+    /// as update, commit or edit must not be given a name that is only on the server or
     /// hidden by the current view.
     pub(super) fn selected_local_names(&self) -> Vec<String> {
         let search = Search::new(&self.search);

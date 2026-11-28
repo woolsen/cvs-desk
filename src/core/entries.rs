@@ -61,7 +61,7 @@ impl State {
             State::Missing => "Missing locally",
             State::Unknown => "Untracked",
             State::Folder => "Folder",
-            State::Remote => "Not checked out",
+            State::Remote => "On server",
         }
     }
 
@@ -1349,14 +1349,14 @@ mod tests {
 
     #[test]
     fn the_list_uses_working_copy_words() {
-        assert_eq!(State::Remote.label(), "Not checked out");
+        assert_eq!(State::Remote.label(), "On server");
         assert_eq!(State::Unknown.label(), "Untracked");
         assert_eq!(State::Missing.label(), "Missing locally");
     }
 
     #[test]
     fn a_server_only_row_is_marked_remote_and_not_a_local_change() {
-        assert_eq!(State::Remote.label(), "Not checked out");
+        assert_eq!(State::Remote.label(), "On server");
         assert!(!State::Remote.is_change());
 
         let dir = temp_dir("remote-state");

@@ -257,7 +257,7 @@ mod tests {
         }]);
         app.remote_state = RemoteState::Stopped;
 
-        assert_eq!(app.remote_status_label(), "1 not checked out (partial)");
+        assert_eq!(app.remote_status_label(), "1 on server (partial)");
     }
 
     #[test]

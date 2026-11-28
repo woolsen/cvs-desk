@@ -119,7 +119,7 @@ impl App {
 
     pub(super) fn open_commit_dialog(&mut self, text: String) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; check them out first".into();
+            self.status = "The selected rows are on the server; check them out first".into();
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
@@ -175,7 +175,7 @@ impl App {
     /// filter must not be hiding all of it.
     fn diff_ready(&mut self) -> bool {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; check them out first".into();
+            self.status = "The selected rows are on the server; check them out first".into();
             return false;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
@@ -193,7 +193,7 @@ impl App {
 
     pub(super) fn cvs_command(&mut self, cmd: Cmd) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; check them out first".into();
+            self.status = "The selected rows are on the server; check them out first".into();
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
@@ -309,7 +309,7 @@ impl App {
             return;
         }
         if row.origin == cvsdesk::entries::Origin::Remote {
-            self.status = "The selected file is not checked out; check it out first".into();
+            self.status = "The selected file is on the server; check it out first".into();
             return;
         }
         self.request_history(
@@ -328,7 +328,7 @@ impl App {
     /// list stays closed, so the user lands on the comparison at once.
     pub(super) fn diff_selected_file(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; check them out first".into();
+            self.status = "The selected rows are on the server; check them out first".into();
             return;
         }
         if self.selected.len() != 1 {
@@ -346,7 +346,7 @@ impl App {
             return;
         }
         if row.origin == cvsdesk::entries::Origin::Remote {
-            self.status = "The selected file is not checked out; check it out first".into();
+            self.status = "The selected file is on the server; check it out first".into();
             return;
         }
         if !self
@@ -386,7 +386,7 @@ impl App {
             return;
         }
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; check them out first".into();
+            self.status = "The selected rows are on the server; check them out first".into();
             return;
         }
         let scope = self.selected_local_names();
@@ -935,7 +935,7 @@ impl App {
 
     pub(super) fn edit_selected(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected file is not checked out; check it out first".into();
+            self.status = "The selected file is on the server; check it out first".into();
             return;
         }
         let names = self.selected_local_names();
@@ -964,7 +964,7 @@ impl App {
 
     pub(super) fn checked_out_edit(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; check them out first".into();
+            self.status = "The selected rows are on the server; check them out first".into();
             return;
         }
         let files = self.selected_local_names();
@@ -982,7 +982,7 @@ impl App {
 
     /// Open a folder that is not on disk yet by writing only its CVS control files, then
     /// let the normal folder navigation show it. Its files stay on the server and are
-    /// listed as `Not checked out` until an update fetches them.
+    /// listed as `On server` until an update fetches them.
     pub(super) fn ensure_and_open_dir(&mut self, name: String) {
         if self.runner.running || self.loading.is_some() {
             log::debug!(
@@ -1004,7 +1004,7 @@ impl App {
         match cvsdesk::cvs_client::work::skeleton::ensure_child(&self.dir, &name) {
             Ok(_) => {
                 self.runner.lines.push(format!(
-                    "Created empty folder: {} (files are not checked out)",
+                    "Created empty folder: {} (files stay on the server)",
                     name
                 ));
                 self.status = format!("Created empty folder: {}", name);
@@ -1021,7 +1021,7 @@ impl App {
     /// out, so the record goes with it.
     pub(super) fn move_to_trash(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are not checked out; nothing local to delete".into();
+            self.status = "The selected rows are on the server; nothing local to delete".into();
             return;
         }
         let names = self.selected_local_names();

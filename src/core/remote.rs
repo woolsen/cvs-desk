@@ -1,7 +1,7 @@
 //! The names a repository holds, read from `cvs rlog -R`.
 //!
 //! `rlog -R` prints the repository's RCS file names and nothing else. It does not send a
-//! file's contents, which is what lets the file list show names that are not checked out.
+//! file's contents, which is what lets the file list show names that are only on the server.
 //! Directories are announced by the server's own `cvs rlog: Logging <path>` lines.
 
 use std::collections::{BTreeSet, HashSet};
