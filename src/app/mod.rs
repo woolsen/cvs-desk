@@ -26,6 +26,7 @@ mod remote;
 mod shot;
 mod trash;
 mod ui;
+mod update;
 mod version_loader;
 
 #[cfg(test)]
@@ -230,6 +231,8 @@ pub(crate) struct App {
     output_selection: Option<String>,
     prefs: Prefs,
     dialog: Option<Dialog>,
+    /// The update window's run, when it is open or an update waits for its restart.
+    update: Option<update::Job>,
     status: String,
     /// Set when the user stops a running command, so its killed exit code is not
     /// reported as an error.
@@ -304,6 +307,26 @@ impl App {
                 "temp cleanup result=error {}",
                 cvsdesk::diag::io_error(&error)
             ),
+        }
+
+        // An update keeps the image it replaced until the next start: Windows cannot
+        // delete a running file. This start deletes it, along with any copy an
+        // interrupted install left behind.
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        {
+            match cvsdesk::update::cleanup(&dir) {
+                Ok(0) => {}
+                Ok(removed) => {
+                    log::info!(target: "cvsdesk::update", "phase=cleanup removed={removed}")
+                }
+                Err(error) => log::warn!(
+                    target: "cvsdesk::update",
+                    "phase=cleanup result=error {}",
+                    cvsdesk::diag::scalar(&error)
+                ),
+            }
         }
 
         let mut prefs = Prefs::load().unwrap_or_default();
@@ -388,6 +411,7 @@ impl App {
             output_selection: None,
             prefs,
             dialog: None,
+            update: None,
             status: String::new(),
             stop_requested: false,
             state_sheet: String::new(),
@@ -627,7 +651,11 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         self.shot_tick(ctx);
-        if self.loading.is_some() || self.remote.is_some() || self.runner.running {
+        if self.loading.is_some()
+            || self.remote.is_some()
+            || self.runner.running
+            || self.update.as_ref().is_some_and(update::Job::running)
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }

@@ -440,6 +440,7 @@ impl App {
     pub(super) fn poll(&mut self) {
         self.poll_load();
         self.poll_remote();
+        self.poll_update();
         let mut msgs = Vec::new();
         let mut vanished = false;
         if let Some(rx) = &self.rx {

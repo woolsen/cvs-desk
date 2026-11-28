@@ -26,6 +26,8 @@ to change before 1.0.
   password store, `~/.cvsrc`, and Gzip-stream compression.
 - Reads GBK and UTF-8 control files, so Chinese file names work.
 - Works without a server by opening a generated sample working copy.
+- **Help > Check for Updates** reads the latest release from GitHub, checks the package's
+  SHA-256, and replaces the two programs in place; the next start deletes the old copy.
 
 | Revision graph | Preferences |
 |---|---|

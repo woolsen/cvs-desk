@@ -16,6 +16,7 @@ mod login;
 mod preferences;
 mod repository;
 pub(super) mod tags;
+mod update;
 
 pub(super) enum Dialog {
     Checkout(Box<checkout::CheckoutDialog>),
@@ -50,6 +51,8 @@ pub(super) enum Dialog {
     /// A file's diff window opened on its own, without the File History list beside it.
     Diff(Box<history::HistoryState>),
     About,
+    /// The Software Update window. Its run lives in `App::update`.
+    Update,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,10 @@ pub(super) enum DialogAction {
     SavePrefs,
     RunLine,
     HistoryRefresh,
+    UpdateDownload,
+    UpdateCancel,
+    UpdateRetry,
+    UpdateRestart,
 }
 
 impl App {
@@ -122,18 +129,49 @@ impl App {
                     history::show_diff(ctx, state, &history_globals, raise_windows)
                 }
                 Dialog::About => about::show(ctx),
+                Dialog::Update => match self.update.as_ref() {
+                    Some(job) => update::show(ctx, job),
+                    None => Some(DialogAction::Close),
+                },
             }
         };
         if let Some(a) = action {
-            self.handle_dialog_action(a);
+            self.handle_dialog_action(a, ctx);
         }
     }
 
-    fn handle_dialog_action(&mut self, a: DialogAction) {
+    fn handle_dialog_action(&mut self, a: DialogAction, ctx: &egui::Context) {
         match a {
             DialogAction::Close => {
+                // Closing another window must not throw away an installed update that is
+                // only waiting for its restart.
+                if matches!(&self.dialog, Some(Dialog::Update)) {
+                    self.update = None;
+                }
                 self.dialog = None;
                 self.tag_waiting = None;
+                return;
+            }
+            DialogAction::UpdateDownload => {
+                if let Some(job) = self.update.as_mut() {
+                    job.download();
+                }
+                return;
+            }
+            DialogAction::UpdateCancel => {
+                if let Some(job) = self.update.as_mut() {
+                    job.cancel();
+                }
+                return;
+            }
+            DialogAction::UpdateRetry => {
+                if let Some(job) = self.update.as_mut() {
+                    job.retry();
+                }
+                return;
+            }
+            DialogAction::UpdateRestart => {
+                self.restart_after_update(ctx);
                 return;
             }
             DialogAction::TagsCreate => {
@@ -190,7 +228,11 @@ impl App {
             | DialogAction::TagsCreate
             | DialogAction::TagsDelete
             | DialogAction::TagsRetry
-            | DialogAction::HistoryRefresh => {}
+            | DialogAction::HistoryRefresh
+            | DialogAction::UpdateDownload
+            | DialogAction::UpdateCancel
+            | DialogAction::UpdateRetry
+            | DialogAction::UpdateRestart => {}
         }
     }
 }

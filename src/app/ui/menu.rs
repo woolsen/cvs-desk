@@ -356,6 +356,10 @@ impl App {
                         self.status = "Diagnostics copied to the clipboard".into();
                         ui.close();
                     }
+                    if ui.button("Check for Updates…").clicked() {
+                        self.open_update();
+                        ui.close();
+                    }
                     ui.separator();
                     if ui.button("About").clicked() {
                         self.open_dialog(Dialog::About);

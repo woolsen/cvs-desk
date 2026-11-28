@@ -102,6 +102,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         output_selection: None,
         prefs: Prefs::default(),
         dialog: None,
+        update: None,
         status: String::new(),
         stop_requested: false,
         state_sheet: String::new(),
