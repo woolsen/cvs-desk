@@ -114,6 +114,7 @@ fn main() -> eframe::Result<()> {
     let mut show_prefs = false;
     let mut show_tags = false;
     let mut show_about = false;
+    let mut show_update = false;
     let mut show_fonts = false;
     let mut show_version = false;
     let mut log_level: Option<log::LevelFilter> = None;
@@ -147,6 +148,9 @@ fn main() -> eframe::Result<()> {
             "--show-tags" => show_tags = true,
             // Open the About window, so a check can photograph it.
             "--show-about" => show_about = true,
+            // Open the Software Update window on a made-up release, so a check can
+            // photograph it without asking GitHub anything.
+            "--show-update" => show_update = true,
             // Print which system fonts the window would use, then exit. Useful on a
             // machine where the text does not look native.
             "--font-info" => show_fonts = true,
@@ -215,6 +219,7 @@ fn main() -> eframe::Result<()> {
                 show_prefs,
                 show_tags,
                 show_about,
+                show_update,
             )))
         }),
     );

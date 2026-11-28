@@ -250,6 +250,7 @@ impl App {
         show_prefs: bool,
         show_tags: bool,
         show_about: bool,
+        show_update: bool,
     ) -> Self {
         // wgpu's default handler panics on every uncaptured error. A second window
         // reconfigures its surface from a resize event, and the OpenGL backend can lose
@@ -467,6 +468,10 @@ impl App {
         }
         if show_about {
             app.dialog = Some(Dialog::About);
+        }
+        if show_update {
+            app.update = Some(update::Job::demo());
+            app.dialog = Some(Dialog::Update);
         }
         app
     }

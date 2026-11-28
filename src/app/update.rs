@@ -91,6 +91,28 @@ impl Job {
         self.rx.is_some()
     }
 
+    /// A release shaped like a real one, so `--show-update` can photograph the window
+    /// without asking GitHub anything.
+    pub(super) fn demo() -> Job {
+        Job {
+            state: State::Available {
+                release: Release {
+                    version: update::Version::parse("0.2.0").expect("a demo version"),
+                    tag: "v0.2.0".to_string(),
+                    page: update::RELEASE_PAGE.to_string(),
+                    package: "cvsdesk-v0.2.0-windows-x64.zip".to_string(),
+                    zip: String::new(),
+                    sums: String::new(),
+                },
+            },
+            page: update::RELEASE_PAGE.to_string(),
+            release: None,
+            exe: std::env::current_exe().unwrap_or_default(),
+            rx: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     pub(super) fn exe(&self) -> &Path {
         &self.exe
     }
