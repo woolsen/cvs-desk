@@ -588,7 +588,6 @@ fn only_commands_that_write_the_working_copy_ask_for_a_read() {
         Cmd::Remove,
         Cmd::Tag,
         Cmd::Checkout,
-        Cmd::Export,
         Cmd::Edit,
         Cmd::Unedit,
     ] {
@@ -612,7 +611,6 @@ fn only_commands_that_write_the_working_copy_ask_for_a_read() {
         Cmd::WatchOff,
         Cmd::Login,
         Cmd::Logout,
-        Cmd::Admin,
         Cmd::History,
         Cmd::Rdiff,
     ] {
