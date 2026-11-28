@@ -63,11 +63,15 @@ The client's compatibility notes are in `docs/CVS-CLIENT.md`.
 A test that needs a server uses invented names: `ann` and `bob`, `host`, `example.com`,
 paths under `C:\work` or `D:\example`, and a repository such as `sampleproj/src`.
 `tests/neutral_fixtures.rs` reads `src/`, `tests/`, `docs/`, `.github/` and the root
-documents, and fails when a fixture carries a drive path outside those placeholders, a real
-`/home` account, a server path outside a sample repository, a ticket number, an unknown log
-author, or a repository fixture outside a sample module. The report names the file, the line
-and the rule, never the value, because a CI log on a public repository is not the place to
+documents, and fails when a fixture carries a drive or UNC path outside those placeholders,
+a real `/home` account, a server path outside a sample repository, a `cvs rlog` module or
+repository fixture outside a sample module, an all-capitals folder name, a quoted product
+name, a ticket number, or an unknown log author. The report names the file, the line and
+the rule, never the value, because a CI log on a public repository is not the place to
 print the data being removed.
+
+The rules match shapes, not meaning: a sentence, a file name or a commit message copied
+from real work is not detected, so review those by hand.
 
 ## Credentials
 

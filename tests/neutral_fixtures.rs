@@ -3,23 +3,25 @@
 //! Every test that talks to an imaginary server uses invented names: `ann` and `bob`
 //! for people, `host` and `example.com` for machines, and paths under `D:\example` or
 //! `C:\work`. A real account name, ticket number, drive path or module tree is easy to
-//! copy into a fixture while fixing a bug, and just as easy to miss in review. This
-//! test reads the sources, the tests and the docs, and fails on anything that looks
-//! like it came from a real machine or a real project.
+//! copy into a fixture while fixing a bug, and just as easy to miss in review.
 //!
-//! When it fails, rename the fixture; do not add the name to the lists below. The lists
-//! hold the placeholders the project already uses, not a record of what leaked. A
-//! failure names the file, the line and the rule, never the value: this repository is
-//! public, and a CI log is not the place to print the data being removed.
+//! This test reads the sources, the tests and the docs and fails on anything that looks
+//! like it came from a real machine or a real project. When it fails, rename the
+//! fixture; do not add the name to the lists below. The lists hold the placeholders the
+//! project already uses, not a record of what leaked. A failure names the file, the
+//! line and the rule, never the value: this repository is public, and a CI log is not
+//! the place to print the data being removed.
 //!
-//! Rules:
-//! - a drive path must start under a placeholder root;
-//! - `/home/<name>` must be `/home/cvs` or `/home/ann`, and `/Users/<name>` must be
-//!   `/Users/ann`;
-//! - a server path must start under a sample repository, such as `/srv/cvs/project`;
-//! - a repository fixture, wherever it is passed (`app.repository`, `Parser::new`,
-//!   `server_cache::key`, `remember_*`, `retain_descendants`, `forget_subtree`, a
-//!   `CVS/Repository` write), must start with a sample module such as `sampleproj`;
+//! The rules are shape-based, so they cannot catch free-form prose. They cover:
+//! - drive paths, including UNC paths, under a placeholder root, with no capital
+//!   letters in the folders below it;
+//! - `/home/<name>` and `/Users/<name>`: only `ann`, `bob` or `cvs`;
+//! - server paths in a CVS reply: a sample module directly under a sample root;
+//! - repository fixtures at every call site (`app.repository`, `key`, `Parser::new`,
+//!   `remember_*`, `retain_descendants`, `forget_subtree`, `parse(&lines, ...`, a
+//!   `CVS/Repository` write), and the module of a `cvs rlog` line;
+//! - folder names in a `dirs`/`folders` listing may not be all capitals;
+//! - a quoted path whose first segment is all capitals (a product name);
 //! - no ticket number may appear anywhere;
 //! - a log author must be one of the fixture people.
 
@@ -30,21 +32,14 @@ use std::path::{Path, PathBuf};
 const PEOPLE: &[&str] = &["ann", "bob", "Woolsen"];
 
 /// The first folder of a repository fixture, and of a server path under a sample root.
+/// A value that starts with `sampleproj` is accepted too, so a test can use a neighbour
+/// such as `sampleproj2` to check prefix matching.
 const SAMPLE_MODULES: &[&str] = &[
-    "sampleproj",
-    "sample",
-    "docs",
-    "doc",
-    "mod",
-    "module",
-    "proj",
-    "project",
-    "repo",
-    "src",
+    "sample", "docs", "doc", "mod", "module", "proj", "project", "repo", "src",
 ];
 
 /// Folders a drive path may start with, checked after the drive letter. `Users` needs
-/// one more segment, `ann` or `example`, which [`drive_allowed`] checks.
+/// one more segment, which [`drive_allowed`] checks.
 const DRIVE_FOLDERS: &[(&str, &[&str])] = &[
     (
         "c:",
@@ -64,6 +59,26 @@ const DRIVE_FOLDERS: &[(&str, &[&str])] = &[
     ("z:", &["cvsdesk-no-such-drive"]),
 ];
 
+/// Accounts a `C:\Users` fixture may name.
+const USERS: &[&str] = &[
+    "ann",
+    "bob",
+    "example",
+    "ann@example.com",
+    "bob@example.com",
+];
+
+/// Windows folders a sample path may pass through.
+const SYSTEM_FOLDERS: &[&str] = &[
+    "appdata",
+    "local",
+    "temp",
+    "roaming",
+    "programdata",
+    "microsoft",
+    "windows",
+];
+
 /// Server roots a fixture may place a project under, in a reply path or a request.
 const SERVER_ROOTS: &[&str] = &[
     "/srv/cvs/project",
@@ -73,11 +88,24 @@ const SERVER_ROOTS: &[&str] = &[
     "/data/example",
 ];
 
+/// Lines that carry a CVS reply or a repository path. A server path on any other line is
+/// documentation (`/var/log`, an example URL) and is left alone.
+const SERVER_MARKERS: &[&str] = &[
+    ",v\"",
+    ",v\\",
+    "RCS file",
+    ":pserver",
+    ":ext:",
+    ":local:",
+    "cvsroot",
+    "Repository",
+];
+
 /// The places a repository fixture is passed to the code under test.
 const MODULE_SITES: &[&str] = &[
     ".repository = ",
+    "key(",
     "Parser::new(",
-    "server_cache::key(",
     "remember_complete(",
     "remember_partial(",
     "forget_subtree(",
@@ -151,7 +179,19 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             collect(&path, out);
         } else if matches!(
             path.extension().and_then(|ext| ext.to_str()),
-            Some("rs" | "md" | "toml" | "yml" | "yaml" | "hbs" | "rc" | "txt" | "json")
+            Some(
+                "rs" | "md"
+                    | "toml"
+                    | "yml"
+                    | "yaml"
+                    | "hbs"
+                    | "rc"
+                    | "txt"
+                    | "json"
+                    | "csv"
+                    | "log"
+                    | "xml"
+            )
         ) {
             out.push(path);
         }
@@ -167,43 +207,76 @@ fn inspect(line: &str) -> Vec<String> {
     ticket_number(line, &mut problems);
     log_author(line, &mut problems);
     module_fixtures(line, &mut problems);
+    rlog_modules(line, &mut problems);
+    folder_lists(line, &mut problems);
+    capital_modules(line, &mut problems);
     problems
 }
 
+/// Whether the character before `index` may start a path.
+fn is_boundary(chars: &[char], index: usize) -> bool {
+    index == 0
+        || matches!(
+            chars[index - 1],
+            '"' | '\''
+                | '`'
+                | '('
+                | '='
+                | ','
+                | ' '
+                | '\t'
+                | '['
+                | '{'
+                | '<'
+                | '>'
+                | '|'
+                | ':'
+                | '/'
+        )
+}
+
 /// `C:\work\repo` and `C:/work/repo`, including the escaped spelling `"C:\\work"`.
+/// A UNC path is checked for its server name.
 fn drive_paths(line: &str, problems: &mut Vec<String>) {
     let chars: Vec<char> = line.chars().collect();
     let mut index = 0;
-    while index + 2 < chars.len() {
-        let letter = chars[index];
-        let boundary = index == 0
-            || matches!(
-                chars[index - 1],
-                '"' | '\''
-                    | '`'
-                    | '('
-                    | '='
-                    | ','
-                    | ' '
-                    | '\t'
-                    | '['
-                    | '{'
-                    | '<'
-                    | '>'
-                    | '|'
-                    | ':'
-                    | '/'
-            );
-        if letter.is_ascii_alphabetic()
-            && chars[index + 1] == ':'
-            && (chars[index + 2] == '\\' || chars[index + 2] == '/')
+    while index < chars.len() {
+        // A UNC path starts with two backslashes right after a string quote, but an
+        // escaped drive path (`"C:\\work"`) puts them after the colon and an escape
+        // such as `"\\n"` puts them before a single letter.
+        let quoted = index == 0 || chars[index - 1] == '"';
+        if quoted && chars[index] == '\\' && chars.get(index + 1) == Some(&'\\') {
+            let mut at = index;
+            while chars.get(at) == Some(&'\\') {
+                at += 1;
+            }
+            let mut end = at;
+            while end < chars.len()
+                && chars[end] != '\\'
+                && chars[end] != '"'
+                && !chars[end].is_whitespace()
+            {
+                end += 1;
+            }
+            let server: String = chars[at..end].iter().collect();
+            let escape = server.is_empty() || matches!(server.as_str(), "n" | "r" | "t" | "0");
+            if !escape && !matches!(server.as_str(), "example" | "server" | "host") {
+                problems.push("UNC path outside the sample server".into());
+            }
+            index = end.max(index + 1);
+            continue;
+        }
+        let boundary = is_boundary(&chars, index);
+        if chars[index].is_ascii_alphabetic()
+            && chars.get(index + 1) == Some(&':')
+            && matches!(chars.get(index + 2), Some('\\') | Some('/'))
             && boundary
         {
             let mut end = index;
             while end < chars.len()
                 && !matches!(
                     chars[end],
-                    '"' | '\'' | '`' | ')' | ',' | ';' | ']' | '}' | ' ' | '\t' | '\n' | '@'
+                    '"' | '\'' | '`' | ')' | ',' | ';' | ']' | '}' | ' ' | '\t' | '\n'
                 )
             {
                 end += 1;
@@ -237,12 +310,14 @@ fn collapse_backslashes(text: &str) -> String {
     out
 }
 
-/// Whether a drive path starts with one of the placeholder folders of [`DRIVE_FOLDERS`].
+/// Whether a drive path starts with one of the placeholder folders of [`DRIVE_FOLDERS`],
+/// names a fixture account under `Users`, and keeps its folders lowercase.
 fn drive_allowed(path: &str) -> bool {
     let parts: Vec<String> = path
         .split(['\\', '/'])
         .map(|part| part.to_ascii_lowercase())
         .collect();
+    let original: Vec<&str> = path.split(['\\', '/']).collect();
     let (Some(drive), Some(folder)) = (parts.first(), parts.get(1)) else {
         return false;
     };
@@ -253,13 +328,32 @@ fn drive_allowed(path: &str) -> bool {
     if folder.is_empty() || folder == ".." {
         return true;
     }
+    // `p:\x@host` in the root parser's password fixture: the folder is not a path.
+    if drive == "p:" && folder.starts_with('x') {
+        return true;
+    }
     if !folders.contains(&folder.as_str()) {
         return false;
     }
     // A user's own folder carries the account name; it must be a fixture person.
     if folder == "users" {
         let user = parts.get(2).map(String::as_str).unwrap_or_default();
-        return user == "ann" || user == "example" || user == "ann@example.com";
+        if !USERS.contains(&user) {
+            return false;
+        }
+    }
+    // A real module or project is capitalized; a fixture folder is not. System folders
+    // the program names (`AppData`, `Local`, ...) are the exception, and so is `Windows`.
+    if folder != "windows" {
+        for segment in original.iter().skip(2) {
+            let capital = segment.len() >= 4
+                && !segment.contains('.')
+                && segment.chars().any(|ch| ch.is_ascii_uppercase())
+                && !SYSTEM_FOLDERS.contains(&segment.to_ascii_lowercase().as_str());
+            if capital {
+                return false;
+            }
+        }
     }
     true
 }
@@ -267,20 +361,24 @@ fn drive_allowed(path: &str) -> bool {
 /// `/home/<name>` and `/Users/<name>`: only the placeholder accounts.
 fn home_paths(line: &str, problems: &mut Vec<String>) {
     for prefix in ["/home/", "/Users/"] {
-        let mut rest = line;
-        while let Some(at) = rest.find(prefix) {
-            rest = &rest[at + prefix.len()..];
-            let name: String = rest
+        let mut offset = 0;
+        while let Some(found) = line[offset..].find(prefix) {
+            let at = offset + found;
+            offset = at + prefix.len();
+            if !line[..at].chars().next_back().is_none_or(is_boundary_char) {
+                continue;
+            }
+            let name: String = line[at + prefix.len()..]
                 .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+                .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
                 .collect();
             if name.is_empty() {
                 continue;
             }
             let allowed = if prefix == "/home/" {
-                name == "cvs" || name == "ann"
+                name == "cvs" || name == "ann" || name == "bob"
             } else {
-                name == "ann"
+                name == "ann" || name == "bob"
             };
             if !allowed {
                 problems.push("home folder outside the placeholder accounts".into());
@@ -289,14 +387,28 @@ fn home_paths(line: &str, problems: &mut Vec<String>) {
     }
 }
 
-/// An absolute server path such as `/srv/cvs/project/...` must put a sample module
-/// directly under one of [`SERVER_ROOTS`].
+fn is_boundary_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\'' | '`' | '(' | '=' | ',' | ' ' | '\t' | '[' | '{' | '<' | '>' | '|' | ':' | '/'
+    )
+}
+
+/// An absolute server path on a CVS reply line must put a sample module directly under
+/// one of [`SERVER_ROOTS`].
 fn server_paths(line: &str, problems: &mut Vec<String>) {
+    if !SERVER_MARKERS.iter().any(|mark| line.contains(mark)) {
+        return;
+    }
     for prefix in ["/srv/", "/var/", "/opt/", "/data/"] {
-        let mut rest = line;
-        while let Some(at) = rest.find(prefix) {
-            rest = &rest[at..];
-            let path: String = rest
+        let mut offset = 0;
+        while let Some(found) = line[offset..].find(prefix) {
+            let at = offset + found;
+            offset = at + prefix.len();
+            if !line[..at].chars().next_back().is_none_or(is_boundary_char) {
+                continue;
+            }
+            let path: String = line[at..]
                 .chars()
                 .take_while(|ch| {
                     !matches!(
@@ -305,10 +417,8 @@ fn server_paths(line: &str, problems: &mut Vec<String>) {
                     )
                 })
                 .collect();
-            rest = &rest[path.len().max(1)..];
-            // A bare prefix such as "/var/" is a rule constant, not a path.
-            if path.ends_with('/') {
-                continue;
+            if path == prefix {
+                continue; // The rule constant itself, such as "/var/".
             }
             if !server_allowed(&path) {
                 problems.push("server path outside a sample repository".into());
@@ -325,10 +435,16 @@ fn server_allowed(path: &str) -> bool {
         }
         if let Some(rest) = path.strip_prefix(&format!("{root}/")) {
             let first = rest.split('/').next().unwrap_or_default();
-            return SAMPLE_MODULES.contains(&first);
+            return sample_module(first);
         }
     }
     false
+}
+
+/// Whether a module name is one of the samples. `sampleproj`, `sampleproj2` and the
+/// other neighbours all start with `sample`.
+fn sample_module(name: &str) -> bool {
+    name == "." || name == ".." || name.starts_with("sample") || SAMPLE_MODULES.contains(&name)
 }
 
 /// A work ticket number, five to eight digits and a counter, which never belongs in a
@@ -365,26 +481,6 @@ fn digits_after(chars: &[char], at: usize) -> usize {
         index += 1;
     }
     count
-}
-
-/// Drop the newline a `CVS/Repository` fixture writes, in its escaped or real form.
-fn trim_line_end(value: &str) -> &str {
-    let mut value = value;
-    loop {
-        if let Some(rest) = value
-            .strip_suffix("\\n")
-            .or_else(|| value.strip_suffix("\\r"))
-        {
-            value = rest;
-        } else if let Some(rest) = value
-            .strip_suffix('\n')
-            .or_else(|| value.strip_suffix('\r'))
-        {
-            value = rest;
-        } else {
-            return value;
-        }
-    }
 }
 
 /// A `cvs log` author, in a reply fixture or assigned in a test.
@@ -440,8 +536,8 @@ fn quoted(text: &str, immediate: bool) -> Option<String> {
     Some(rest[..stop].to_string())
 }
 
-/// A repository fixture is passed in many shapes; every one of them must name a sample
-/// module. The module is the first quoted argument that is not a CVSROOT or a path.
+/// A repository fixture is passed in many shapes; the module it names must be a sample.
+/// The module is the first quoted argument that is not a CVSROOT or a machine path.
 fn module_fixtures(line: &str, problems: &mut Vec<String>) {
     for site in MODULE_SITES {
         let Some(at) = line.find(site) else {
@@ -466,10 +562,121 @@ fn module_fixtures(line: &str, problems: &mut Vec<String>) {
                 break; // A format argument, not a fixture.
             }
             let first = value.split('/').next().unwrap_or("");
-            if value != "." && !SAMPLE_MODULES.contains(&first) {
+            // A cache key may be a bare word (`key(root, "old")`); only a path is a
+            // repository fixture worth checking.
+            if *site == "key(" && !value.contains('/') && is_plain_word(&value) {
+                break;
+            }
+            if !sample_module(first) {
                 problems.push("repository fixture outside a sample module".into());
             }
             break;
+        }
+    }
+}
+
+/// The module a `cvs rlog` reply announces, and the one a missing-module error names.
+fn rlog_modules(line: &str, problems: &mut Vec<String>) {
+    if line.trim_start().starts_with("//") {
+        return; // A doc comment shows the shape with a placeholder, not a value.
+    }
+    for mark in ["cvs rlog: Logging ", "cannot find module `"] {
+        let Some(at) = line.find(mark) else {
+            continue;
+        };
+        let value: String = line[at + mark.len()..]
+            .chars()
+            .take_while(|ch| !matches!(ch, '"' | '\'' | '`' | ' ' | '\t'))
+            .collect();
+        if value.is_empty() {
+            continue;
+        }
+        let first = value.split('/').next().unwrap_or("");
+        if !sample_module(first) {
+            problems.push("rlog module outside the sample project".into());
+        }
+    }
+}
+
+/// A `dirs` or `folders` listing names folders beside the files; a real one such as a
+/// capitals-only acronym does not belong in a fixture.
+fn folder_lists(line: &str, problems: &mut Vec<String>) {
+    for mark in ["dirs: vec![", "folders: vec!["] {
+        let Some(at) = line.find(mark) else {
+            continue;
+        };
+        let mut rest = &line[at + mark.len()..];
+        while let Some(quote) = rest.find('"') {
+            let after = &rest[quote + 1..];
+            let Some(stop) = after.find('"') else {
+                break;
+            };
+            let value = &after[..stop];
+            rest = &after[stop + 1..];
+            let capital = value.len() >= 2
+                && value
+                    .chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+            if capital {
+                problems.push("folder fixture is an all-capitals name".into());
+            }
+        }
+    }
+}
+
+/// A quoted relative path whose first segment is all capitals names a real product,
+/// whichever call it appears in, including an assertion.
+fn capital_modules(line: &str, problems: &mut Vec<String>) {
+    let mut rest = line;
+    while let Some(quote) = rest.find('"') {
+        let after = &rest[quote + 1..];
+        let Some(stop) = after.find('"') else {
+            return;
+        };
+        let value = &after[..stop];
+        rest = &after[stop + 1..];
+        if !value.contains('/') {
+            continue;
+        }
+        let first = value.split('/').next().unwrap_or_default();
+        if first == "CVS" || !first.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+            continue;
+        }
+        let product = first.len() >= 3
+            && first
+                .chars()
+                .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '-');
+        if product {
+            problems.push("quoted module path looks like a real product name".into());
+        }
+    }
+}
+
+/// Whether a value is a bare lowercase word, such as a cache key, rather than a module
+/// path.
+fn is_plain_word(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+}
+
+/// Drop the newline a `CVS/Repository` fixture writes, in its escaped or real form.
+fn trim_line_end(value: &str) -> &str {
+    let mut value = value;
+    loop {
+        if let Some(rest) = value
+            .strip_suffix("\\n")
+            .or_else(|| value.strip_suffix("\\r"))
+        {
+            value = rest;
+        } else if let Some(rest) = value
+            .strip_suffix('\n')
+            .or_else(|| value.strip_suffix('\r'))
+        {
+            value = rest;
+        } else {
+            return value;
         }
     }
 }
@@ -491,12 +698,26 @@ fn a_real_drive_path_is_refused() {
 }
 
 #[test]
+fn a_capitalized_folder_under_a_placeholder_is_refused() {
+    let line = format!(r#"let dir = r"D:\example\{}\src";"#, "RealModule");
+    assert_once(&line, "drive path");
+}
+
+#[test]
+fn a_unc_share_is_refused() {
+    let line = format!(r#"let dir = r"\\{}\share\src";"#, "fileserver");
+    assert_once(&line, "UNC");
+}
+
+#[test]
 fn a_placeholder_drive_path_is_accepted() {
     for line in [
         r#"let dir = "C:\work\repo";"#,
         r#"let dir = r"D:\example\projects\proj";"#,
         r#"let root = ":pserver:ann@host:C:\repos\team@corp";"#,
         r#"let dir = r"C:\Users\ann\repo";"#,
+        r#"let dir = r"C:\Users\bob\repo";"#,
+        r#"let dir = r"C:\Windows\Fonts";"#,
     ] {
         assert!(inspect(line).is_empty(), "{line}: {:?}", inspect(line));
     }
@@ -504,14 +725,34 @@ fn a_placeholder_drive_path_is_accepted() {
 
 #[test]
 fn a_real_home_folder_is_refused() {
-    let line = format!("const P: &str = \"/home/{}/repo\";", "somebody");
-    assert_once(&line, "home folder");
+    for line in [
+        format!("const P: &str = \"/home/{}/repo\";", "somebody"),
+        format!("const P: &str = \"/home/{}/repo\";", "ann.smith"),
+        format!("const P: &str = \"/Users/{}/repo\";", "ann.smith"),
+    ] {
+        assert_once(&line, "home folder");
+    }
 }
 
 #[test]
 fn a_real_server_path_is_refused() {
-    let line = format!("\"/srv/cvs/project/{}/module/a.txt,v\"", "SomeCorp");
-    assert_once(&line, "server path");
+    for line in [
+        format!("\"/srv/cvs/project/{}/module/a.txt,v\"", "SomeCorp"),
+        format!("\"/opt/example/{}/a.txt,v\"", "SomeCorp"),
+        format!("RCS file: /srv/cvs/project/{}/", "SomeCorp"),
+    ] {
+        assert_once(&line, "server path");
+    }
+}
+
+#[test]
+fn a_documentation_path_is_not_a_server_path() {
+    for line in [
+        "The log is `/var/log/cvsdesk.log` on Linux.",
+        "See https://example.com/srv/docs for the layout.",
+    ] {
+        assert!(inspect(line).is_empty(), "{line}: {:?}", inspect(line));
+    }
 }
 
 #[test]
@@ -527,12 +768,40 @@ fn a_real_author_is_refused() {
 
 #[test]
 fn a_real_repository_is_refused() {
-    // A lowercase real tree is the shape the old rule missed.
-    for line in [
-        format!("app.repository = \"{}\";", "crm/product/scripts"),
-        format!("server_cache::key(root, \"{}\");", "crm/product"),
+    for (line, rule) in [
+        (
+            format!("app.repository = \"{}\";", "crm/product/scripts"),
+            "repository",
+        ),
+        (format!("key(root, \"{}\");", "crm/product"), "repository"),
+        (
+            format!("server_cache::key(root, \"{}\");", "crm/product"),
+            "repository",
+        ),
+        (
+            format!("\"cvs rlog: Logging {}\".to_string(),", "crm/product"),
+            "rlog",
+        ),
+        (format!("dirs: vec![\"{}\".to_string()],", "sub"), "folder"),
+        (
+            format!("\"{}/Product/Scripts/report.txt\"", "ACME-CORP"),
+            "quoted module path",
+        ),
     ] {
-        assert!(!inspect(&line).is_empty(), "{line} was accepted");
+        assert_once(&line, rule);
+    }
+}
+
+#[test]
+fn a_sample_repository_is_accepted() {
+    for line in [
+        "app.repository = \"sampleproj/scripts\";",
+        "let k = key(root, \"sampleproj2\");",
+        "let mut parser = Parser::new(\"sampleproj/docs\", \"/srv/cvs/project\");",
+        "let lines = vec![\"cvs rlog: Logging sampleproj/docs\".to_string()];",
+        "dirs: vec![\"sub\".to_string()],",
+    ] {
+        assert!(inspect(line).is_empty(), "{line}: {:?}", inspect(line));
     }
 }
 
@@ -552,9 +821,8 @@ fn a_placeholder_version_is_accepted() {
         "let tag = \"release_1_4\";",
         "date: 2026-11-26 15:36;",
         "let root = \":pserver:ann@host:/repo\";",
-        "app.repository = \"sampleproj/scripts\";",
-        "let mut parser = Parser::new(\"sampleproj/docs\", \"/srv/cvs/project\");",
         "date: 2026/11/19 09:41:13;  author: ann;  state: Exp;",
+        "RCS file: /var/lib/cvs/sampleproj/main.c,v",
     ] {
         assert!(inspect(line).is_empty(), "{line}: {:?}", inspect(line));
     }
