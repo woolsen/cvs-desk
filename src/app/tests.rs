@@ -12,12 +12,14 @@ use cvsdesk::prefs::Prefs;
 use cvsdesk::remote::Listing;
 use cvsdesk::tags::TagInfo;
 
-use super::actions::working_record;
+use super::actions::{parse_probe, remove_remote_entry, working_record, write_remote_entry};
 use super::dialogs::checkout::{self, CheckoutDialog};
 use super::dialogs::tags::TagsState;
 use super::dialogs::Dialog;
 use super::files::{Filters, SortKey};
-use super::{AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, RemoteState, TagWait};
+use super::{
+    AfterGet, App, GetPhase, GetThen, HistoryWait, LoginPurpose, OutputKind, RemoteState, TagWait,
+};
 
 pub(super) fn row(name: &str, is_dir: bool) -> Row {
     Row {
@@ -100,6 +102,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         history_waiting: None,
         tag_waiting: None,
         get_then: None,
+        queued_get: None,
         after_get: None,
         output: OutputKind::Console,
         output_selection: None,
@@ -618,6 +621,7 @@ fn only_commands_that_write_the_working_copy_ask_for_a_read() {
         Cmd::Logout,
         Cmd::History,
         Cmd::Rdiff,
+        Cmd::Rlog,
     ] {
         assert!(
             !cmd.changes_working_copy(),
@@ -966,6 +970,7 @@ fn row_at(app: &App, name: &str) -> usize {
 /// A window showing one local file and the server names beside it.
 fn window_with_server_names(files: &[&str], dirs: &[&str]) -> App {
     let mut app = app_with_rows(vec![row("local.txt", false)]);
+    app.repository = "sampleproj/scripts".into();
     app.apply_remote_listing(Listing {
         files: files.iter().map(|name| name.to_string()).collect(),
         dirs: dirs.iter().map(|name| name.to_string()).collect(),
@@ -973,8 +978,27 @@ fn window_with_server_names(files: &[&str], dirs: &[&str]) -> App {
     app
 }
 
+/// A folder with only its CVS control files, so every name is still on the server.
+fn folder_with_entries(name: &str, revision: &str) -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "cvsdesk-get-{}-{}-{}",
+        name,
+        std::process::id(),
+        unique
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("CVS")).unwrap();
+    fs::write(root.join("CVS").join("Entries"), b"D\r\n").unwrap();
+    write_remote_entry(&root, name, revision, "-kb").unwrap();
+    root
+}
+
 #[test]
-fn a_server_file_action_fetches_the_file_before_it_runs() {
+fn a_server_file_action_probes_the_file_before_it_runs() {
     let mut app = window_with_server_names(&["report.txt"], &[]);
     let server = row_at(&app, "report.txt");
     app.selected = HashSet::from([server]);
@@ -984,9 +1008,10 @@ fn a_server_file_action_fetches_the_file_before_it_runs() {
         .expect("a server file can be opened")
         .expect("the server row needs a fetch first");
 
-    assert_eq!(plan.fetch, vec!["report.txt".to_string()]);
-    assert_eq!(plan.act, vec!["report.txt".to_string()]);
-    assert_eq!(plan.action, AfterGet::Open);
+    assert_eq!(plan.file, "report.txt");
+    assert_eq!(plan.act, AfterGet::Open);
+    assert_eq!(plan.phase, GetPhase::Probe);
+    assert!(!plan.added, "nothing is written before the probe answers");
 }
 
 #[test]
@@ -1003,7 +1028,7 @@ fn a_local_file_action_runs_without_a_fetch() {
 }
 
 #[test]
-fn a_mixed_selection_fetches_only_the_server_files() {
+fn a_server_row_action_ignores_the_rest_of_the_selection() {
     let mut app = window_with_server_names(&["report.txt"], &["sub"]);
     let local = row_at(&app, "local.txt");
     let server = row_at(&app, "report.txt");
@@ -1015,15 +1040,9 @@ fn a_mixed_selection_fetches_only_the_server_files() {
         .expect("a mixed selection passes")
         .expect("the server row needs a fetch first");
 
-    assert_eq!(plan.fetch, vec!["report.txt".to_string()]);
     assert_eq!(
-        plan.act,
-        vec![
-            "local.txt".to_string(),
-            "report.txt".to_string(),
-            "sub".to_string()
-        ],
-        "the action runs on everything selected once the file has arrived"
+        plan.file, "report.txt",
+        "cvs fetches one server file per action, so the row the menu was opened on is the one"
     );
 }
 
@@ -1056,21 +1075,22 @@ fn diff_on_a_server_file_still_needs_one_row() {
 }
 
 #[test]
-fn history_on_a_server_folder_is_refused() {
+fn history_on_a_server_folder_is_not_planned() {
     let mut app = window_with_server_names(&["report.txt"], &["sub"]);
     let server = row_at(&app, "report.txt");
     let folder = row_at(&app, "sub");
     app.selected = HashSet::from([server, folder]);
 
-    let error = app
-        .plan_get(AfterGet::History, folder)
-        .expect_err("a folder has no file history");
-
-    assert!(error.contains("file, not a folder"), "{error}");
+    assert!(
+        app.plan_get(AfterGet::History, folder)
+            .expect("a folder passes the plan")
+            .is_none(),
+        "a folder has no file to fetch"
+    );
 }
 
 #[test]
-fn a_server_action_starts_a_folder_update_to_fetch_the_file() {
+fn a_server_action_starts_the_probe_for_that_file() {
     let mut app = window_with_server_names(&["report.txt"], &[]);
     let server = row_at(&app, "report.txt");
     app.selected = HashSet::from([server]);
@@ -1078,43 +1098,134 @@ fn a_server_action_starts_a_folder_update_to_fetch_the_file() {
     let plan = app.plan_get(AfterGet::Status, server).unwrap().unwrap();
     app.start_get(plan);
 
-    assert!(app.get_then.is_some(), "the action waits for the fetch");
-    let line = app.runner.lines.first().expect("the update started");
+    assert_eq!(
+        app.get_then.as_ref().map(|plan| plan.phase),
+        Some(GetPhase::Probe)
+    );
+    let line = app.runner.lines.first().expect("the probe started");
     assert!(
-        line.contains("update") && line.contains("-l"),
-        "cvs cannot fetch one name outside CVS/Entries; the folder is updated instead: {line}"
+        line.contains("rlog")
+            && line.contains("-h")
+            && line.contains("sampleproj/scripts/report.txt"),
+        "the probe names one file in the repository: {line}"
     );
 }
 
 #[test]
-fn update_on_a_server_row_updates_this_folder_without_recursion() {
+fn update_on_a_server_row_starts_with_the_probe() {
     let mut app = window_with_server_names(&["report.txt"], &[]);
     let server = row_at(&app, "report.txt");
     app.selected = HashSet::from([server]);
 
-    app.cvs_command(Cmd::Update);
+    assert!(app.fetch_first(AfterGet::Update, server));
 
-    let line = app.runner.lines.first().expect("the update started");
+    let line = app.runner.lines.first().expect("the probe started");
     assert!(
-        line.contains("update") && line.contains("-l") && !line.contains("report.txt"),
-        "the fetch updates the folder, not a name the client does not know: {line}"
+        line.contains("rlog") && line.contains("report.txt"),
+        "Update fetches one file, not the folder: {line}"
     );
 }
 
 #[test]
+fn a_finished_probe_writes_the_entry_and_updates_that_one_file() {
+    let root = folder_with_entries("report.txt", "1.1");
+    // The test window starts from a copy that has no record yet.
+    remove_remote_entry(&root, "report.txt").unwrap();
+
+    let mut app = app_with_rows(vec![row("report.txt", false)]);
+    app.dir = root.clone();
+    app.repository = "sampleproj/scripts".into();
+    app.get_then = Some(GetThen {
+        dir: root.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Probe,
+        added: false,
+    });
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    tx.send(Msg::Line("head: 1.4".into())).unwrap();
+    tx.send(Msg::Line("keyword substitution: b".into()))
+        .unwrap();
+    tx.send(Msg::Done(0)).unwrap();
+
+    app.poll();
+
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        entries.contains("/report.txt/1.4//-kb/"),
+        "the probe's answer is written as a record: {entries:?}"
+    );
+    let started: Vec<&String> = app
+        .runner
+        .lines
+        .iter()
+        .filter(|line| line.starts_with("$ "))
+        .collect();
+    assert!(
+        started
+            .iter()
+            .any(|line| line.contains("update") && line.contains("report.txt")),
+        "the fetch names the one file: {started:?}"
+    );
+    assert_eq!(
+        app.get_then.as_ref().map(|plan| plan.phase),
+        Some(GetPhase::Fetch)
+    );
+    assert!(app.get_then.as_ref().is_some_and(|plan| plan.added));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_failed_probe_writes_no_entry_and_starts_no_update() {
+    let root = folder_with_entries("report.txt", "1.1");
+    remove_remote_entry(&root, "report.txt").unwrap();
+
+    let mut app = app_with_rows(vec![row("report.txt", false)]);
+    app.dir = root.clone();
+    app.repository = "sampleproj/scripts".into();
+    app.get_then = Some(GetThen {
+        dir: root.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Probe,
+        added: false,
+    });
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    tx.send(Msg::Done(1)).unwrap();
+
+    app.poll();
+
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        !entries.contains("report.txt"),
+        "a failed probe must not write a record: {entries:?}"
+    );
+    assert!(
+        !app.runner.lines.iter().any(|line| line.contains("update")),
+        "a failed probe must not start a fetch: {:?}",
+        app.runner.lines
+    );
+    assert!(app.status.contains("Could not read"), "{}", app.status);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn a_finished_fetch_runs_the_action_it_queued() {
-    let root = std::env::temp_dir().join(format!("cvsdesk-get-then-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
+    let root = folder_with_entries("report.txt", "1.4");
     fs::write(root.join("report.txt"), b"report").unwrap();
 
     let mut app = app_with_rows(vec![row("report.txt", false)]);
     app.dir = root.clone();
     app.get_then = Some(GetThen {
         dir: root.clone(),
-        fetch: vec!["report.txt".into()],
-        act: vec!["report.txt".into()],
-        action: AfterGet::Status,
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Fetch,
+        added: true,
     });
     let (tx, rx) = channel();
     app.rx = Some(rx);
@@ -1134,18 +1245,27 @@ fn a_finished_fetch_runs_the_action_it_queued() {
             .any(|line| line.contains("status") && line.contains("report.txt")),
         "the queued status did not run: {started:?}"
     );
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        entries.contains("report.txt"),
+        "an arrived file keeps its record: {entries:?}"
+    );
 
     fs::remove_dir_all(&root).ok();
 }
 
 #[test]
-fn a_failed_fetch_drops_the_queued_action() {
+fn a_failed_fetch_removes_its_record_and_drops_the_action() {
+    let root = folder_with_entries("report.txt", "1.4");
+
     let mut app = app_with_rows(vec![row("report.txt", false)]);
+    app.dir = root.clone();
     app.get_then = Some(GetThen {
-        dir: app.dir.clone(),
-        fetch: vec!["report.txt".into()],
-        act: vec!["report.txt".into()],
-        action: AfterGet::Status,
+        dir: root.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Fetch,
+        added: true,
     });
     let (tx, rx) = channel();
     app.rx = Some(rx);
@@ -1160,17 +1280,27 @@ fn a_failed_fetch_drops_the_queued_action() {
         app.runner.lines
     );
     assert!(app.status.contains("Could not fetch"), "{}", app.status);
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        !entries.contains("report.txt"),
+        "the temporary record must be taken back: {entries:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
-fn a_fetch_that_did_not_arrive_is_reported() {
+fn a_fetch_that_did_not_arrive_is_reported_and_taken_back() {
+    let root = folder_with_entries("report.txt", "1.4");
+
     let mut app = app_with_rows(vec![row("report.txt", false)]);
-    app.dir = std::env::temp_dir().join("cvsdesk-missing-fetch-window");
+    app.dir = root.clone();
     app.get_then = Some(GetThen {
-        dir: app.dir.clone(),
-        fetch: vec!["report.txt".into()],
-        act: vec!["report.txt".into()],
-        action: AfterGet::Status,
+        dir: root.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Fetch,
+        added: true,
     });
     let (tx, rx) = channel();
     app.rx = Some(rx);
@@ -1183,17 +1313,30 @@ fn a_fetch_that_did_not_arrive_is_reported() {
         "nothing runs for a file that is not there: {:?}",
         app.runner.lines
     );
-    assert!(app.status.contains("report.txt"), "{}", app.status);
+    assert!(app.status.contains("did not send"), "{}", app.status);
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        !entries.contains("report.txt"),
+        "the temporary record must be taken back: {entries:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
 fn a_fetch_for_another_folder_is_dropped() {
+    let other = folder_with_entries("report.txt", "1.4");
+    fs::write(other.join("report.txt"), b"report").unwrap();
+    let here = std::env::temp_dir().join("cvsdesk-other-folder-window");
+
     let mut app = app_with_rows(vec![row("report.txt", false)]);
+    app.dir = here;
     app.get_then = Some(GetThen {
-        dir: PathBuf::from("C:\\somewhere-else"),
-        fetch: vec!["report.txt".into()],
-        act: vec!["report.txt".into()],
-        action: AfterGet::Status,
+        dir: other.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Fetch,
+        added: true,
     });
     let (tx, rx) = channel();
     app.rx = Some(rx);
@@ -1207,19 +1350,25 @@ fn a_fetch_for_another_folder_is_dropped() {
         "the action must not run in the folder the reader moved to: {:?}",
         app.runner.lines
     );
+    assert!(app.status.contains("folder changed"), "{}", app.status);
+
+    fs::remove_dir_all(&other).ok();
 }
 
 #[test]
-fn stopping_a_fetch_drops_the_action_it_was_going_to_run() {
+fn stopping_a_fetch_takes_its_record_back() {
+    let root = folder_with_entries("report.txt", "1.4");
+
     let mut app = app_with_rows(vec![row("report.txt", false)]);
-    let plan = GetThen {
-        dir: app.dir.clone(),
-        fetch: vec!["report.txt".into()],
-        act: vec!["report.txt".into()],
-        action: AfterGet::Status,
-    };
-    app.get_then = Some(plan.clone());
-    app.after_get = Some(plan);
+    app.dir = root.clone();
+    app.get_then = Some(GetThen {
+        dir: root.clone(),
+        file: "report.txt".into(),
+        act: AfterGet::Status,
+        phase: GetPhase::Fetch,
+        added: true,
+    });
+    app.after_get = app.get_then.clone();
 
     app.stop();
 
@@ -1228,6 +1377,119 @@ fn stopping_a_fetch_drops_the_action_it_was_going_to_run() {
         app.after_get.is_none(),
         "an action must not outlive the fetch it waited for"
     );
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        !entries.contains("report.txt"),
+        "a stopped fetch leaves no record behind: {entries:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_file_probe_reads_its_head_and_keyword_mode() {
+    let lines = vec![
+        "RCS file: /repo/scripts/run.sh,v".to_string(),
+        "head: 1.2".to_string(),
+        "branch:".to_string(),
+        "locks: strict".to_string(),
+        "keyword substitution: b".to_string(),
+        "total revisions: 2".to_string(),
+    ];
+
+    assert_eq!(
+        parse_probe(&lines),
+        Some(("1.2".to_string(), "-kb".to_string()))
+    );
+}
+
+#[test]
+fn a_text_file_probe_leaves_its_options_empty() {
+    let lines = vec![
+        "RCS file: /repo/a.txt,v".to_string(),
+        "head: 1.18".to_string(),
+        "keyword substitution: kv".to_string(),
+    ];
+
+    assert_eq!(
+        parse_probe(&lines),
+        Some(("1.18".to_string(), String::new()))
+    );
+}
+
+#[test]
+fn a_probe_without_a_head_is_refused() {
+    let lines = vec!["RCS file: /repo/a.txt,v".to_string()];
+
+    assert_eq!(parse_probe(&lines), None);
+}
+
+#[test]
+fn a_temporary_entry_names_the_probed_revision() {
+    let root = std::env::temp_dir().join(format!("cvsdesk-synthetic-entry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("CVS")).unwrap();
+    fs::write(root.join("CVS").join("Entries"), b"D\r\n").unwrap();
+
+    write_remote_entry(&root, "report.txt", "1.4", "-kb").unwrap();
+
+    let entries = fs::read(root.join("CVS").join("Entries")).unwrap();
+    let text = String::from_utf8_lossy(&entries);
+    assert!(
+        text.contains("/report.txt/1.4//-kb/"),
+        "the probe's revision and mode must be in the record: {text:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_temporary_entry_can_be_taken_back() {
+    let root =
+        std::env::temp_dir().join(format!("cvsdesk-synthetic-rollback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("CVS")).unwrap();
+    fs::write(root.join("CVS").join("Entries"), b"D\r\n").unwrap();
+    write_remote_entry(&root, "report.txt", "1.4", "-kb").unwrap();
+
+    remove_remote_entry(&root, "report.txt").unwrap();
+
+    let entries = fs::read(root.join("CVS").join("Entries")).unwrap();
+    let text = String::from_utf8_lossy(&entries);
+    assert!(
+        !text.contains("report.txt"),
+        "the record must be gone: {text:?}"
+    );
+    assert!(text.contains('D'), "the folder records must stay: {text:?}");
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_real_entry_is_never_overwritten_by_a_probe() {
+    let root = std::env::temp_dir().join(format!("cvsdesk-synthetic-keep-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("CVS")).unwrap();
+    fs::write(
+        root.join("CVS").join("Entries"),
+        b"/report.txt/1.1/Sat Nov 22 09:14:03 2026//\r\n",
+    )
+    .unwrap();
+
+    write_remote_entry(&root, "report.txt", "9.9", "-kb").unwrap();
+
+    let entries = fs::read(root.join("CVS").join("Entries")).unwrap();
+    let text = String::from_utf8_lossy(&entries);
+    assert!(
+        text.contains("/report.txt/1.1/"),
+        "an existing record is the truth: {text:?}"
+    );
+    assert!(
+        !text.contains("9.9"),
+        "the probe must not replace it: {text:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]

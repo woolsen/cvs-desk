@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use cvsdesk::cvs::{Cmd, CommandRequest, Msg};
 use cvsdesk::cvs_client::work::codec;
-use cvsdesk::cvs_client::work::entries::{Entries, EntryLine};
+use cvsdesk::cvs_client::work::entries::{Entries, Entry, EntryLine};
 use cvsdesk::entries::{Origin, State};
 use cvsdesk::history::History;
 
@@ -15,7 +15,9 @@ use crate::app::dialogs::checkout;
 use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
-use crate::app::{AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, TagWait};
+use crate::app::{
+    AfterGet, App, GetPhase, GetThen, HistoryWait, LoginPurpose, OutputKind, TagWait,
+};
 
 impl App {
     // -- running commands ---------------------------------------------------
@@ -54,6 +56,7 @@ impl App {
         self.module_list_waiting = false;
         // A new command replaces whatever the file menu was waiting to run.
         self.get_then = None;
+        self.queued_get = None;
         self.after_get = None;
         req.prune = self.prefs.prune;
         let password = req.password.clone();
@@ -195,13 +198,6 @@ impl App {
     }
 
     pub(super) fn cvs_command(&mut self, cmd: Cmd) {
-        // cvs cannot fetch one name that is not in `CVS/Entries`, which is exactly what a
-        // row that is only on the server is. Updating this folder without recursion is
-        // the smallest request that brings the file in; the row menu waits for it.
-        if cmd == Cmd::Update && self.selection_has_remote_file() {
-            self.start_folder_update("the files on the server");
-            return;
-        }
         if self.selection_is_all_remote() {
             self.status = "The selected rows are on the server; check them out first".into();
             return;
@@ -216,27 +212,8 @@ impl App {
         self.cvs_command_names(cmd, files);
     }
 
-    /// True when the selection holds a file that is only on the server. A server folder
-    /// is left out: it has no working file to fetch.
-    fn selection_has_remote_file(&self) -> bool {
-        self.selected.iter().any(|index| {
-            self.rows
-                .get(*index)
-                .is_some_and(|row| row.origin == Origin::Remote && !row.is_dir)
-        })
-    }
-
-    /// `cvs update -l`: this folder, not its subfolders. The only request that fetches a
-    /// file the working copy does not know yet.
-    fn start_folder_update(&mut self, what: &str) -> bool {
-        let mut req = CommandRequest::new(Cmd::Update);
-        req.extra = vec!["-l".into()];
-        self.status = format!("Updating this folder to get {what}…");
-        self.start(req, OutputKind::Console)
-    }
-
     /// The same command with an explicit file list. The file menu's wait-for-fetch path
-    /// names its files directly, because the row list is read again while the fetch runs.
+    /// names its file directly, because the row list is read again while the fetch runs.
     fn cvs_command_names(&mut self, cmd: Cmd, files: Vec<String>) {
         let mut req = CommandRequest::new(cmd.clone());
         req.files = files;
@@ -405,26 +382,19 @@ impl App {
         );
     }
 
-    /// What a file-menu action on `index` needs: a fetch of server-only rows first,
-    /// nothing extra, or the reason it cannot run. The check happens before anything is
-    /// written, so a refused action never leaves half of its files fetched.
-    pub(super) fn plan_get(
-        &self,
-        action: AfterGet,
-        index: usize,
-    ) -> Result<Option<GetThen>, String> {
-        let Some(clicked) = self.rows.get(index) else {
+    /// What a file-menu action on `index` needs: a fetch of that one server-only file,
+    /// nothing extra, or the reason it cannot run. cvs cannot name a file that is not in
+    /// `CVS/Entries`, so the fetch reads its head first and writes that one record. The
+    /// action therefore applies to the row the menu was opened on, not the selection.
+    pub(super) fn plan_get(&self, act: AfterGet, index: usize) -> Result<Option<GetThen>, String> {
+        let Some(row) = self.rows.get(index) else {
             return Err("The selected row is no longer in the list".into());
         };
-        let remote: Vec<String> = self
-            .selected
-            .iter()
-            .filter_map(|row| self.rows.get(*row))
-            .filter(|row| row.origin == Origin::Remote && !row.is_dir)
-            .map(|row| row.name.clone())
-            .collect();
-        if remote.is_empty() {
+        if row.is_dir || row.origin != Origin::Remote {
             return Ok(None);
+        }
+        if self.repository.trim().is_empty() {
+            return Err("This folder is not a CVS working copy".into());
         }
         if self.partial_checkout {
             return Err(
@@ -432,52 +402,28 @@ impl App {
                     .into(),
             );
         }
-        if self.hidden_selected_count() > 0 {
-            return Err(
-                "The selected rows are hidden by the current filter; clear it or select visible rows"
-                    .into(),
-            );
+        if act == AfterGet::Diff && self.selected.len() != 1 {
+            return Err("Diff compares one file at a time".into());
         }
-        match action {
-            AfterGet::Diff => {
-                if self.selected.len() != 1 {
-                    return Err("Diff compares one file at a time".into());
-                }
-                if clicked.is_dir || clicked.origin != Origin::Remote {
-                    return Ok(None);
-                }
-            }
-            AfterGet::History => {
-                if clicked.is_dir {
-                    return Err("File History needs a file, not a folder".into());
-                }
-                if clicked.origin != Origin::Remote {
-                    return Ok(None);
-                }
-            }
-            AfterGet::Open if clicked.is_dir => return Ok(None),
-            AfterGet::Open | AfterGet::Status => {}
-        }
-        // History and Diff work on the row the menu was opened on; Open and Status
-        // work on the whole selection, as they do for local rows.
-        let (fetch, act) = match action {
-            AfterGet::Open | AfterGet::Status => (remote, self.selected_visible_names()),
-            AfterGet::Diff | AfterGet::History => {
-                (vec![clicked.name.clone()], vec![clicked.name.clone()])
-            }
-        };
         Ok(Some(GetThen {
             dir: self.dir.clone(),
-            fetch,
+            file: row.name.clone(),
             act,
-            action,
+            phase: GetPhase::Probe,
+            added: false,
         }))
     }
 
-    /// Fetch the plan's server-only names, then run its action when that command ends.
+    /// Read the file's head and keyword mode with `rlog -h`. The reply writes the one
+    /// `Entries` record the client needs before it will name the file; no other file in
+    /// the folder is touched.
     pub(super) fn start_get(&mut self, plan: GetThen) {
-        let names = plan.fetch.join(", ");
-        if self.start_folder_update(&names) {
+        let path = format!("{}/{}", self.repository.trim_end_matches('/'), plan.file);
+        let mut req = CommandRequest::new(Cmd::Rlog);
+        req.extra = vec!["-h".into()];
+        req.files = vec![path];
+        self.status = format!("Reading {} from the server…", plan.file);
+        if self.start(req, OutputKind::Console) {
             self.get_then = Some(plan);
         }
     }
@@ -497,9 +443,30 @@ impl App {
         }
     }
 
-    /// Run the action that waited for its files to arrive. The fetch's own reply has
-    /// already been taken apart, so this runs at the end of the poll, never inside that
-    /// command's finish path.
+    /// Start `update <file>` once the probe has written its record. The record is taken
+    /// back if the command cannot start, so a stalled fetch leaves no phantom file.
+    fn start_fetch(&mut self, mut plan: GetThen) -> bool {
+        if plan.dir != self.dir {
+            rollback_entry(&plan);
+            self.status = "The folder changed; the request was not run".into();
+            return false;
+        }
+        plan.phase = GetPhase::Fetch;
+        let mut req = CommandRequest::new(Cmd::Update);
+        req.files = vec![plan.file.clone()];
+        self.status = format!("Getting {} from the server…", plan.file);
+        if self.start_in(plan.dir.clone(), req, OutputKind::Console) {
+            self.get_then = Some(plan);
+            true
+        } else {
+            rollback_entry(&plan);
+            false
+        }
+    }
+
+    /// Run the action that waited for its file. The fetch's own reply has already been
+    /// taken apart, so this runs at the end of the poll, never inside that command's
+    /// finish path.
     fn run_after_get(&mut self) {
         let Some(plan) = self.after_get.take() else {
             return;
@@ -508,31 +475,32 @@ impl App {
             self.status = "The folder changed; the request was not run".into();
             return;
         }
-        match plan.action {
+        match plan.act {
             AfterGet::Open => {
-                self.status = format!("Opening {}", plan.act.join(", "));
-                self.open_names(&plan.act);
+                self.status = format!("Opening {}", plan.file);
+                self.open_names(&[plan.file]);
             }
             AfterGet::Status => {
-                self.status = format!("Reading status of {}", plan.act.join(", "));
-                self.cvs_command_names(Cmd::Status, plan.act);
+                self.status = format!("Reading status of {}", plan.file);
+                self.cvs_command_names(Cmd::Status, vec![plan.file]);
+            }
+            AfterGet::Update => {
+                self.status = format!("Fetched {}", plan.file);
             }
             AfterGet::Diff | AfterGet::History => {
-                let Some(name) = plan.act.first().cloned() else {
-                    return;
-                };
-                let Some((revision, state)) = working_record(&plan.dir, &name) else {
-                    self.status = format!("{name} is not in the working copy");
+                let file = plan.file;
+                let Some((revision, state)) = working_record(&plan.dir, &file) else {
+                    self.status = format!("{file} is not in the working copy");
                     return;
                 };
                 self.request_history(
                     plan.dir,
                     self.root.clone(),
-                    name,
+                    file,
                     revision,
                     state,
                     false,
-                    plan.action == AfterGet::Diff,
+                    plan.act == AfterGet::Diff,
                 );
             }
         }
@@ -947,41 +915,83 @@ impl App {
                 }
             }
             // The file menu asked for a server-only file to be fetched before its action
-            // runs. A failed fetch drops the action instead of running it on nothing.
-            if let Some(plan) = self.get_then.take() {
+            // runs. The probe reads the record the client needs; the fetch updates that
+            // one name. A failed step takes its record back instead of leaving a file the
+            // working copy claims to have.
+            if let Some(mut plan) = self.get_then.take() {
                 let code = exit_code.unwrap_or(-1);
-                let names = plan.fetch.join(", ");
-                if plan.dir != self.dir {
-                    log::info!(
-                        target: "cvsdesk::ui",
-                        "action=get-then result=folder-changed"
-                    );
-                    self.status = "The folder changed; the request was not run".into();
-                } else if stopped || code != 0 {
-                    log::warn!(
-                        target: "cvsdesk::ui",
-                        "action=get-then result=failed code={}",
-                        code
-                    );
-                    self.status = format!(
-                        "Could not fetch {names} from the server: {}",
-                        command_error(&self.captured)
-                    );
-                } else if let Some(missing) = plan
-                    .fetch
-                    .iter()
-                    .find(|name| !plan.dir.join(name).is_file())
-                {
-                    log::warn!(
-                        target: "cvsdesk::ui",
-                        "action=get-then result=missing code={}",
-                        code
-                    );
-                    self.status =
-                        format!("The server did not send {missing}; the request was not run");
+                if plan.phase == GetPhase::Probe {
+                    if plan.dir != self.dir {
+                        log::info!(
+                            target: "cvsdesk::ui",
+                            "action=get-then phase=probe result=folder-changed"
+                        );
+                        self.status = "The folder changed; the request was not run".into();
+                    } else if stopped || code != 0 {
+                        log::warn!(
+                            target: "cvsdesk::ui",
+                            "action=get-then phase=probe result=failed code={}",
+                            code
+                        );
+                        self.status = format!(
+                            "Could not read {} from the server: {}",
+                            plan.file,
+                            command_error(&self.captured)
+                        );
+                    } else if let Some((revision, options)) = parse_probe(&self.captured) {
+                        match write_remote_entry(&plan.dir, &plan.file, &revision, &options) {
+                            Ok(added) => {
+                                plan.phase = GetPhase::Fetch;
+                                plan.added = added;
+                                self.queued_get = Some(plan);
+                            }
+                            Err(error) => {
+                                log::warn!(
+                                    target: "cvsdesk::ui",
+                                    "action=get-then phase=probe result=entries-error"
+                                );
+                                self.status = format!(
+                                    "Could not write {} into CVS/Entries: {}",
+                                    plan.file, error
+                                );
+                            }
+                        }
+                    } else {
+                        log::warn!(
+                            target: "cvsdesk::ui",
+                            "action=get-then phase=probe result=no-head"
+                        );
+                        self.status =
+                            format!("Could not read {}'s revision from the server", plan.file);
+                    }
                 } else {
-                    log::info!(target: "cvsdesk::ui", "action=get-then result=ok");
-                    self.after_get = Some(plan);
+                    let arrived = plan.dir.join(&plan.file).is_file();
+                    if stopped || code != 0 || !arrived {
+                        rollback_entry(&plan);
+                        log::warn!(
+                            target: "cvsdesk::ui",
+                            "action=get-then phase=fetch result=failed code={} arrived={}",
+                            code,
+                            arrived
+                        );
+                        self.status = if stopped || code != 0 {
+                            format!(
+                                "Could not fetch {} from the server: {}",
+                                plan.file,
+                                command_error(&self.captured)
+                            )
+                        } else {
+                            format!(
+                                "The server did not send {}; the request was not run",
+                                plan.file
+                            )
+                        };
+                    } else if plan.dir != self.dir {
+                        self.status = "The folder changed; the request was not run".into();
+                    } else {
+                        log::info!(target: "cvsdesk::ui", "action=get-then phase=fetch result=ok");
+                        self.after_get = Some(plan);
+                    }
                 }
             }
             // Only a command that writes the working copy re-reads it, and then in place:
@@ -1009,6 +1019,9 @@ impl App {
                 self.captured.len(),
                 stopped
             );
+            if let Some(plan) = self.queued_get.take() {
+                self.start_fetch(plan);
+            }
             self.run_after_get();
         }
     }
@@ -1026,7 +1039,10 @@ impl App {
         let was_history = self.history_waiting.is_some();
         self.history_waiting = None;
         self.tag_waiting = None;
-        self.get_then = None;
+        if let Some(plan) = self.get_then.take() {
+            rollback_entry(&plan);
+        }
+        self.queued_get = None;
         self.after_get = None;
         if !was_running {
             // Nothing will report a result, so no follow-up can use these.
@@ -1394,6 +1410,75 @@ pub(super) fn working_record(dir: &Path, name: &str) -> Option<(String, State)> 
         }
         _ => None,
     })
+}
+
+/// The head revision and keyword mode a `rlog -h` reply reports for one file. `b` is
+/// `-kb` and CVSNT's `u` is `-ku`; everything else is a text file with no option.
+pub(super) fn parse_probe(lines: &[String]) -> Option<(String, String)> {
+    let mut head = None;
+    let mut options = String::new();
+    for line in lines {
+        let line = line.trim_end();
+        if let Some(rest) = line.strip_prefix("head:") {
+            let revision = rest.trim();
+            if !revision.is_empty() {
+                head = Some(revision.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("keyword substitution:") {
+            options = match rest.trim() {
+                "b" => "-kb".to_string(),
+                "u" => "-ku".to_string(),
+                _ => String::new(),
+            };
+        }
+    }
+    head.map(|revision| (revision, options))
+}
+
+/// Write the one `Entries` record cvs needs before it will name a server-only file.
+/// Returns true when a record was added; an existing record is the truth and stays.
+pub(super) fn write_remote_entry(
+    dir: &Path,
+    name: &str,
+    revision: &str,
+    options: &str,
+) -> Result<bool, String> {
+    let mut entries = Entries::read(dir).map_err(|error| error.to_string())?;
+    if entries.file(name).is_some() {
+        return Ok(false);
+    }
+    entries.set_file(Entry::new(name, revision, "", options, ""));
+    entries
+        .write(dir, codec::for_dir(dir))
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// Take the probe's record back. Only a record this action added is removed; a real
+/// one, and one whose file did arrive, stays.
+pub(super) fn remove_remote_entry(dir: &Path, name: &str) -> Result<(), String> {
+    let mut entries = Entries::read(dir).map_err(|error| error.to_string())?;
+    if entries.file(name).is_none() {
+        return Ok(());
+    }
+    entries.remove_file(name);
+    entries
+        .write(dir, codec::for_dir(dir))
+        .map_err(|error| error.to_string())
+}
+
+/// Drop the temporary record when its fetch did not produce the file.
+fn rollback_entry(plan: &GetThen) {
+    if !plan.added || plan.dir.join(&plan.file).is_file() {
+        return;
+    }
+    if let Err(error) = remove_remote_entry(&plan.dir, &plan.file) {
+        log::warn!(
+            target: "cvsdesk::ui",
+            "action=get-then result=rollback-error {}",
+            error
+        );
+    }
 }
 
 /// The first line of a failed reply, for the small error line inside a dialog.

@@ -998,23 +998,12 @@ impl App {
                             let mut pick = |ui: &mut egui::Ui, label: &str, action: FileMenuAction| {
                                 let response = ui.button(label);
                                 let hint = if remote && !r.is_dir {
-                                    match action {
-                                        FileMenuAction::Update => {
-                                            Some("Updates this folder without its subfolders.")
-                                        }
-                                        FileMenuAction::Open
-                                        | FileMenuAction::Diff
-                                        | FileMenuAction::History
-                                        | FileMenuAction::Status => Some(
-                                            "Updates this folder first, then runs the command.",
-                                        ),
-                                        _ => None,
-                                    }
+                                    Some("Gets the file from the server first.")
                                 } else {
                                     None
                                 };
                                 // The row has no working file yet: the note says, before the
-                                // click, that cvs updates the folder first.
+                                // click, that cvs fetches it first.
                                 let response = match hint {
                                     Some(text) => response.on_hover_text(text),
                                     None => response,
@@ -1250,7 +1239,11 @@ impl App {
                     self.edit_selected();
                 }
             }
-            FileMenuAction::Update => self.cvs_command(Cmd::Update),
+            FileMenuAction::Update => {
+                if !self.fetch_first(AfterGet::Update, index) {
+                    self.cvs_command(Cmd::Update);
+                }
+            }
             FileMenuAction::Commit => {
                 let template = self.prefs.log_template.clone();
                 self.open_commit_dialog(template);
@@ -2447,18 +2440,20 @@ mod tests {
         let mut app = app_with_rows(vec![row("report.txt", false)]);
         app.rows[0].origin = Origin::Remote;
         app.rows[0].state = State::Remote;
+        app.repository = "sampleproj/scripts".into();
 
         let menu = open_row_menu(&ctx, &mut app, "report.txt");
         click_menu_row(&ctx, &mut app, &menu, "Status");
 
-        assert!(
-            app.get_then.is_some(),
-            "Status on a server row waits for the folder update"
+        assert_eq!(
+            app.get_then.as_ref().map(|plan| plan.phase),
+            Some(crate::app::GetPhase::Probe),
+            "Status on a server row begins with the one-file probe"
         );
-        let line = app.runner.lines.first().expect("the update started");
+        let line = app.runner.lines.first().expect("the probe started");
         assert!(
-            line.contains("update") && line.contains("-l"),
-            "the fetch is a non-recursive update of this folder: {line}"
+            line.contains("rlog") && line.contains("-h") && line.contains("report.txt"),
+            "the probe names the one file the menu was opened on: {line}"
         );
         assert!(
             !app.runner.lines.iter().any(|line| line.contains("status")),

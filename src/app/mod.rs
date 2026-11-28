@@ -118,17 +118,30 @@ pub(super) enum AfterGet {
     Diff,
     History,
     Status,
+    Update,
 }
 
-/// A server-only file was picked with an action that needs a working copy: fetch
-/// `fetch` first, then run `action` on `act`. Names are kept, not row indices, because
-/// the folder is read again while the fetch runs.
+/// Which step of the fetch a server-only row is waiting for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GetPhase {
+    /// `rlog -h` for the revision and keyword mode the `Entries` record needs.
+    Probe,
+    /// `update <file>` with that record in place.
+    Fetch,
+}
+
+/// A server-only file was picked with an action that needs a working copy. cvs cannot
+/// name a file that is not in `CVS/Entries`, so the fetch first reads the file's head
+/// from the server, writes that one record, and only then updates the name itself.
 #[derive(Clone, Debug)]
 pub(super) struct GetThen {
     pub dir: PathBuf,
-    pub fetch: Vec<String>,
-    pub act: Vec<String>,
-    pub action: AfterGet,
+    pub file: String,
+    pub act: AfterGet,
+    pub phase: GetPhase,
+    /// True once the temporary `Entries` record was written, so a failed fetch can take
+    /// it back instead of leaving a file the working copy claims to have.
+    pub added: bool,
 }
 
 pub(crate) struct App {
@@ -252,10 +265,14 @@ pub(crate) struct App {
     history_waiting: Option<HistoryWait>,
     /// What the Tags window asked cvs for. Cleared when the window closes.
     tag_waiting: Option<TagWait>,
-    /// A file menu action waiting for the server-only rows it needs to be fetched.
+    /// A file menu action waiting for the server-only file it needs to be fetched.
     get_then: Option<GetThen>,
-    /// The same action once its files are in the working copy. It runs after the poll
-    /// that ended the fetch, never inside that command's own finish path.
+    /// The fetch to start once the probe's reply has been taken apart. Starting a
+    /// command inside that reply's own finish path would clear the captured output it
+    /// is still being read from.
+    queued_get: Option<GetThen>,
+    /// The action once its file is in the working copy. It runs after the poll that
+    /// ended the fetch, never inside that command's own finish path.
     after_get: Option<GetThen>,
     output: OutputKind,
     /// What the reader selected in the output pane in the last frame. Copy takes it when
@@ -440,6 +457,7 @@ impl App {
             history_waiting: None,
             tag_waiting: None,
             get_then: None,
+            queued_get: None,
             after_get: None,
             output: OutputKind::Console,
             output_selection: None,

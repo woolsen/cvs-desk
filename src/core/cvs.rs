@@ -38,6 +38,7 @@ pub enum Cmd {
     Logout,
     History,
     Rdiff,
+    Rlog,
 }
 
 impl Default for Cmd {
@@ -72,6 +73,7 @@ impl Cmd {
             Cmd::Logout => "logout",
             Cmd::History => "history",
             Cmd::Rdiff => "rdiff",
+            Cmd::Rlog => "rlog",
         }
     }
 
@@ -124,6 +126,7 @@ impl Cmd {
             Cmd::Logout => "Logout",
             Cmd::History => "Repository History…",
             Cmd::Rdiff => "Patch (rdiff)",
+            Cmd::Rlog => "Repository Log",
         }
     }
 }
