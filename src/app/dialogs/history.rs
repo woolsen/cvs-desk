@@ -15,7 +15,6 @@ use cvsdesk::history::History;
 use cvsdesk::sidediff::DiffModel;
 #[cfg(any(debug_assertions, test))]
 use cvsdesk::sidediff::{DiffOptions, FileText};
-use cvsdesk::truncate_columns;
 
 use super::DialogAction;
 use crate::app::ui::diff_view::DiffView;
@@ -44,6 +43,9 @@ const LANE_GAP: f32 = 15.0;
 const FORK_RADIUS: f32 = 4.0;
 const REV_W: f32 = 62.0;
 const DATE_W: f32 = 48.0;
+/// How wide an author name may grow before it is cut with an ellipsis. Long enough
+/// for ordinary CVS user names, short enough to leave the message its room.
+const AUTHOR_MAX_W: f32 = 220.0;
 const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 
 /// Which branch lanes the list shows.
@@ -142,19 +144,24 @@ fn search_texts(history: &History) -> Vec<String> {
         .collect()
 }
 
-/// One line of message text, cut at `max_width` pixels with an ellipsis.
+/// One line of text, cut at `max_width` pixels with an ellipsis.
 ///
 /// The column estimate the list used before assumed every letter took half the font
 /// size, which is wrong for Chinese: a wide letter takes a whole em and ran over the
 /// author and date columns. egui lays the row out at the real pixel width instead.
-fn message_job(text: &str, font: egui::FontId, max_width: f32) -> egui::text::LayoutJob {
+fn one_line_job(
+    text: &str,
+    font: egui::FontId,
+    max_width: f32,
+    color: egui::Color32,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         text,
         0.0,
         egui::TextFormat {
             font_id: font,
-            color: MESSAGE,
+            color,
             ..Default::default()
         },
     );
@@ -1026,14 +1033,17 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
 
                 let date_right = rect.right() - 6.0;
                 let author_right = date_right - DATE_W;
-                let author = truncate_columns(&node.author, 10);
                 // The author is right-aligned at author_right, so its text grows to the
                 // left. The message and the tag badges must stop before that left edge,
-                // not at the column's right edge.
-                let author_width = painter
-                    .layout_no_wrap(author.clone(), small.clone(), MUTED)
-                    .size()
-                    .x;
+                // not at the column's right edge. A normal name is shown whole; only one
+                // wider than AUTHOR_MAX_W is cut, so a wide window does not clip it.
+                let author_galley = painter.layout_job(one_line_job(
+                    &node.author,
+                    small.clone(),
+                    AUTHOR_MAX_W,
+                    MUTED,
+                ));
+                let author_width = author_galley.size().x;
                 let msg_x = rev_x + REV_W;
                 let right_limit = author_right - author_width - 8.0;
                 let mut x = msg_x;
@@ -1068,11 +1078,12 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
                 }
 
                 draw_message(&painter, x.max(msg_x), y, &node.message, body, right_limit);
-                painter.text(
-                    egui::pos2(author_right, y),
-                    egui::Align2::RIGHT_CENTER,
-                    author,
-                    small.clone(),
+                painter.galley(
+                    egui::pos2(
+                        author_right - author_width,
+                        y - author_galley.size().y / 2.0,
+                    ),
+                    author_galley,
                     MUTED,
                 );
                 painter.text(
@@ -1168,7 +1179,7 @@ fn draw_message(
     if text.is_empty() || width < 24.0 {
         return;
     }
-    let galley = painter.layout_job(message_job(text, font, width));
+    let galley = painter.layout_job(one_line_job(text, font, width, MESSAGE));
     painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley, MESSAGE);
 }
 
@@ -1654,11 +1665,20 @@ mod tests {
 
     /// Every text in the pass and the rectangle it covers, for layout assertions.
     fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        painted_lines(output)
+            .into_iter()
+            .map(|(text, rect, _)| (text, rect))
+            .collect()
+    }
+
+    /// Every text, its rectangle, and whether egui had to elide it.
+    fn painted_lines(output: &egui::FullOutput) -> Vec<(String, egui::Rect, bool)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect, bool)>) {
             match shape {
                 egui::Shape::Text(text) => out.push((
                     text.galley.text().to_string(),
                     egui::Rect::from_min_size(text.pos, text.galley.size()),
+                    text.galley.elided,
                 )),
                 egui::Shape::Vec(inner) => {
                     for shape in inner {
@@ -1686,6 +1706,30 @@ mod tests {
         ));
         let output = crate::app::ui::test_run(&ctx, input, |ui| body(ui, state));
         painted_texts(&output)
+    }
+
+    /// The revision list alone, wide enough to show whole author names.
+    fn list_lines(state: &mut HistoryState) -> Vec<(String, egui::Rect, bool)> {
+        state.scroll_to_selected = false;
+        let visible = state.visible_indices();
+        let ctx = egui::Context::default();
+        crate::app::ui::fonts::install(&ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    list(ui, state, &visible, 500.0);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        painted_lines(&output)
     }
 
     /// The diff window's texts and painted rectangles, for layout assertions.
@@ -2457,6 +2501,52 @@ mod tests {
     }
 
     #[test]
+    fn a_normal_author_name_is_not_cut_short() {
+        let mut state = sample();
+        let index = index_of(&state, "1.4");
+        state.history.revisions[index].author = "hongmeihuang".into();
+        state.selected = Some(index);
+
+        let texts = list_lines(&mut state);
+
+        assert!(
+            texts.iter().any(|(text, _, _)| text == "hongmeihuang"),
+            "the author column must show the whole name: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_very_long_author_name_is_elided_before_the_message() {
+        let mut state = sample();
+        let index = index_of(&state, "1.4");
+        state.history.revisions[index].author = "a".repeat(60);
+        state.history.revisions[index].message = "Short message".into();
+        state.selected = Some(index);
+
+        let texts = list_lines(&mut state);
+        let author = texts
+            .iter()
+            .find(|(text, _, _)| text.starts_with("aaaa"))
+            .expect("the row paints its author");
+        let message = texts
+            .iter()
+            .find(|(text, _, _)| text == "Short message")
+            .expect("the row paints its message");
+
+        assert!(author.2, "a name past the budget is elided: {:?}", author.0);
+        assert!(
+            (180.0..=220.5).contains(&author.1.width()),
+            "the elided author should use the 220 px budget: {author:?}"
+        );
+        assert!(
+            message.1.right() <= author.1.left() - 7.5,
+            "the message overlaps the author: message right {}, author left {}",
+            message.1.right(),
+            author.1.left()
+        );
+    }
+
+    #[test]
     fn a_long_chinese_message_is_cut_to_the_pixels_it_may_use() {
         let ctx = egui::Context::default();
         crate::app::ui::fonts::install(&ctx);
@@ -2472,10 +2562,11 @@ mod tests {
             |_ui| {},
         );
         output.textures_delta.clear();
-        let job = message_job(
+        let job = one_line_job(
             "这段中文示例写得很长，应该被省略号截断",
             egui::FontId::proportional(14.0),
             120.0,
+            MESSAGE,
         );
         let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
 
