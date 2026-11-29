@@ -714,8 +714,8 @@ mod tests {
         let words = model.words[0]
             .as_ref()
             .expect("a replaced row has word ranges");
-        let (left, right) = match &model.rows[0] {
-            Row::Both { left, right, .. } => (left, right),
+        let right = match &model.rows[0] {
+            Row::Both { right, .. } => right,
             other => panic!("expected a replacement, got {other:?}"),
         };
         assert!(words.left.is_empty());
