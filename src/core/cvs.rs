@@ -35,7 +35,6 @@ pub enum Cmd {
     WatchOff,
     Login,
     Logout,
-    History,
     Rdiff,
     Rlog,
 }
@@ -69,7 +68,6 @@ impl Cmd {
             Cmd::WatchOn | Cmd::WatchOff => "watch",
             Cmd::Login => "login",
             Cmd::Logout => "logout",
-            Cmd::History => "history",
             Cmd::Rdiff => "rdiff",
             Cmd::Rlog => "rlog",
         }
@@ -132,7 +130,6 @@ impl Cmd {
             Cmd::WatchOff => "Watch Off",
             Cmd::Login => "Login…",
             Cmd::Logout => "Logout",
-            Cmd::History => "Repository History…",
             Cmd::Rdiff => "Patch (rdiff)",
             Cmd::Rlog => "Repository Log",
         }

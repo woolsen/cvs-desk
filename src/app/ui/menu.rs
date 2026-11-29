@@ -273,10 +273,6 @@ impl App {
                             self.cvs_command(Cmd::Watchers);
                             ui.close();
                         }
-                        if ui.button("Repository History…").clicked() {
-                            self.cvs_command(Cmd::History);
-                            ui.close();
-                        }
                     });
                 });
 

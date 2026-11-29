@@ -175,7 +175,6 @@ impl App {
             Cmd::Status | Cmd::WatchOn | Cmd::WatchOff => OutputKind::Status,
             Cmd::Annotate => OutputKind::Annotate,
             Cmd::Editors | Cmd::Watchers => OutputKind::Editors,
-            Cmd::History => OutputKind::History,
             _ => OutputKind::Console,
         };
         self.start(req, kind);

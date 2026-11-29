@@ -52,6 +52,8 @@ All notable changes to CVS Desk are recorded here. The format follows
   history and comparison; multi-file and folder diffs are gone.
 - **Query > Compare with…** and the diff defaults in Preferences, which only existed to
   feed the Diff tab.
+- **Query > Repository History…** and its bottom pane tab. The bundled client still
+  answers `cvs history` from **Tools > Command Line…** and from `cvs.exe`.
 
 ## [0.1.1] - 2026-11-28
 

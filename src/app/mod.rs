@@ -52,7 +52,6 @@ enum OutputKind {
     State,
     Status,
     Annotate,
-    History,
     Editors,
 }
 
@@ -73,7 +72,6 @@ impl OutputKind {
             OutputKind::State => "File states",
             OutputKind::Status => "Status",
             OutputKind::Annotate => "Annotate",
-            OutputKind::History => "Repository History",
             OutputKind::Editors => "Editors & Watchers",
         }
     }
