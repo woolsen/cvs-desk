@@ -102,10 +102,8 @@ pub struct Prefs {
     /// Roots Checkout, Import and Login offer before their own fields. Newest first.
     pub recent_roots: Vec<String>,
 
-    // External programs
     /// The folder the window showed when it last closed, so the next start opens it.
     pub last_dir: String,
-    pub viewer: String,
 
     // CVS
     pub quiet: bool,
@@ -145,7 +143,6 @@ impl Default for Prefs {
             recent_roots: Vec::new(),
 
             last_dir: String::new(),
-            viewer: "notepad.exe".into(),
 
             quiet: true,
             z9: true,
@@ -218,7 +215,9 @@ impl Prefs {
         table.insert("P_UseProxy".into(), Value::Boolean(self.use_proxy));
         table.insert("P_ProxyHost".into(), text(&self.proxy_host));
         table.insert("P_ProxyPort".into(), text(&self.proxy_port));
-        table.insert("P_Editor".into(), text(&self.viewer));
+        // The viewer is the system's choice now. A file written by an older version still
+        // names one, and keeping it would read as a setting this version honours.
+        table.remove("P_Editor");
         table.insert("P_QuietOption".into(), Value::Boolean(self.quiet));
         table.insert("P_PruneOption".into(), Value::Boolean(self.prune));
         table.insert("P_Z9Option".into(), Value::Boolean(self.z9));
@@ -397,7 +396,6 @@ impl Prefs {
                 "P_UseProxy" => set_flag(&mut p.use_proxy, value),
                 "P_ProxyHost" => set_text(&mut p.proxy_host, value),
                 "P_ProxyPort" => set_text(&mut p.proxy_port, value),
-                "P_Editor" => set_text(&mut p.viewer, value),
                 "P_QuietOption" => set_flag(&mut p.quiet, value),
                 "P_PruneOption" => set_flag(&mut p.prune, value),
                 "P_Z9Option" => set_flag(&mut p.z9, value),
@@ -493,7 +491,6 @@ impl Prefs {
                 "P_UseProxy" => p.use_proxy = flag,
                 "P_ProxyHost" => p.proxy_host = value.to_string(),
                 "P_ProxyPort" => p.proxy_port = value.to_string(),
-                "P_Editor" => p.viewer = value.to_string(),
                 "P_QuietOption" => p.quiet = flag,
                 "P_PruneOption" => p.prune = flag,
                 "P_Z9Option" => p.z9 = flag,
@@ -839,6 +836,27 @@ mod tests {
         );
         assert_eq!(back.view, p.view);
         assert_eq!(back.build_root(), ":kserver:ann@cvshost:2402:/repo");
+    }
+
+    #[test]
+    fn the_settings_name_no_external_viewer() {
+        let text = Prefs::default().to_toml();
+        assert!(
+            !text.contains("P_Editor"),
+            "the system's association opens the file, so no program is written"
+        );
+    }
+
+    #[test]
+    fn a_saved_file_drops_a_viewer_setting_from_an_older_version() {
+        let mut table: Table = "P_Editor = \"notepad.exe\"\n"
+            .parse()
+            .expect("the old file is TOML");
+        Prefs::default().write_into(&mut table);
+        assert!(
+            table.get("P_Editor").is_none(),
+            "a retired setting is not carried into the next save"
+        );
     }
 
     #[test]

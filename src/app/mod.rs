@@ -28,6 +28,7 @@ mod dialogs;
 mod files;
 mod nav;
 mod remote;
+mod shell;
 #[cfg(debug_assertions)]
 mod shot;
 mod trash;

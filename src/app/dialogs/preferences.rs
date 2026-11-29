@@ -1,4 +1,4 @@
-//! Preferences: the four tabs of settings, edited on a draft and saved on request.
+//! Preferences: the three tabs of settings, edited on a draft and saved on request.
 
 use cvsdesk::prefs::Prefs;
 
@@ -22,10 +22,7 @@ pub(super) fn show(
         .default_width(560.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (i, name) in ["Repositories", "Programs", "Behavior", "Defaults"]
-                    .iter()
-                    .enumerate()
-                {
+                for (i, name) in ["Repositories", "Behavior", "Defaults"].iter().enumerate() {
                     if ui.selectable_label(*tab == i, *name).clicked() {
                         *tab = i;
                     }
@@ -61,12 +58,6 @@ pub(super) fn show(
                         }
                     }
                     1 => {
-                        ui.horizontal(|ui| {
-                            ui.label("Viewer:");
-                            ui.text_edit_singleline(&mut draft.viewer);
-                        });
-                    }
-                    2 => {
                         ui.checkbox(&mut draft.quiet, "Quiet output (-q)");
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut draft.z9, "Compress traffic (-z)");

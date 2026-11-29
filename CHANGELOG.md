@@ -22,6 +22,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Changed
 
+- **Edit** opens a file with the program Windows associates with its type, the way Explorer
+  does; a file with no association asks which program to use.
 - Getting a file that is only on the server writes one placeholder `CVS/Entries` line and
   runs `update`; cvs treats the missing file as lost, checks out the head, and replaces
   the line with the server's revision and keyword mode. The `rlog -h` probe and the
@@ -30,6 +32,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Removed
 
+- The Viewer field and the Programs tab in Preferences. The settings file's `P_Editor` key
+  is dropped on the next save; Windows' file associations replace both.
 - The bottom pane's Log and Diff tabs. File History and the diff window keep single-file
   history and comparison; multi-file and folder diffs are gone.
 - **Query > Compare with…** and the diff defaults in Preferences, which only existed to

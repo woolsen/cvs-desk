@@ -1083,26 +1083,29 @@ impl App {
         self.open_names(&names);
     }
 
-    /// Open each named file in the user's viewer. The file menu's fetch path names its
-    /// files directly, because the row list is read again while the fetch runs.
+    /// Open each named file in the program the system associates with its type. The file
+    /// menu's fetch path names its files directly, because the row list is read again
+    /// while the fetch runs.
     pub(super) fn open_names(&mut self, names: &[String]) {
-        let viewer = self.prefs.viewer.clone();
         for n in names {
             let path = self.dir.join(n);
-            match std::process::Command::new(&viewer).arg(&path).spawn() {
+            // The shell resolves a relative path against the process folder, not the
+            // working copy's folder, so the path is made absolute first.
+            let path = std::path::absolute(&path).unwrap_or(path);
+            match crate::app::shell::open(&path) {
                 Ok(_) => self
                     .runner
                     .lines
-                    .push(format!("Editing {}", path.display())),
+                    .push(format!("Opening {}", path.display())),
                 Err(error) => {
-                    // One line for the action, not one per selected file, and no path
-                    // or viewer name: the OS kind is the diagnosis.
+                    // One line for the action, not one per selected file, and no path:
+                    // the reason is the diagnosis.
                     log::warn!(
                         target: "cvsdesk::ui",
-                        "action=edit result=error {}",
-                        cvsdesk::diag::io_error(&error)
+                        "action=open result=error reason={}",
+                        error
                     );
-                    self.status = "Could not start the viewer".into();
+                    self.status = "Could not open the file".into();
                     break;
                 }
             }
