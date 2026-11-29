@@ -54,7 +54,6 @@ pub(crate) struct TagsState {
     /// True until the name field has been given the keyboard on the first frame.
     pub(crate) focus_name: bool,
     pub(crate) error: String,
-    pub(crate) status: String,
 }
 
 impl TagsState {
@@ -73,7 +72,6 @@ impl TagsState {
             loading: true,
             focus_name: true,
             error: String::new(),
-            status: String::new(),
         }
     }
 }
@@ -200,9 +198,6 @@ pub(super) fn show(
                     });
                 }
             });
-            if !state.status.is_empty() {
-                ui.label(egui::RichText::new(&state.status).small().weak());
-            }
         });
     if !open {
         action = Some(DialogAction::Close);
@@ -470,12 +465,11 @@ pub(super) fn create(app: &mut App) {
     let Some((name, branch, scope, exists)) = tag_request_parts(app) else {
         return;
     };
-    if let Some(problem) = tags::name_problem(&name) {
-        set_status(app, problem);
+    if tags::name_problem(&name).is_some() {
+        // The window shows the problem beside the name field and keeps Create disabled.
         return;
     }
     if exists {
-        set_status(app, "A tag with this name already exists".to_string());
         return;
     }
 
@@ -490,7 +484,6 @@ pub(super) fn create(app: &mut App) {
     if let Some(Dialog::Tags(state)) = app.dialog.as_mut() {
         state.confirm = None;
         state.error.clear();
-        state.status = format!("Creating {}…", name);
     }
 }
 
@@ -515,7 +508,6 @@ pub(super) fn delete(app: &mut App) {
     if let Some(Dialog::Tags(state)) = app.dialog.as_mut() {
         state.confirm = None;
         state.error.clear();
-        state.status = format!("Deleting {}…", name);
     }
 }
 
@@ -573,12 +565,6 @@ fn confirmed_tag(app: &App) -> Option<(String, Vec<String>)> {
         .confirm
         .clone()
         .map(|name| (name, state.scope.clone()))
-}
-
-fn set_status(app: &mut App, status: String) {
-    if let Some(Dialog::Tags(state)) = app.dialog.as_mut() {
-        state.status = status;
-    }
 }
 
 #[cfg(test)]
@@ -645,10 +631,10 @@ mod tests {
         create(&mut app);
 
         assert!(app.runner.lines.is_empty(), "{:?}", app.runner.lines);
-        let Some(Dialog::Tags(state)) = &app.dialog else {
-            panic!("the window is still open");
-        };
-        assert_eq!(state.status, "A tag name must start with a letter");
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Tags(_))),
+            "the window stays open"
+        );
     }
 
     #[test]
@@ -712,10 +698,10 @@ mod tests {
         create(&mut app);
 
         assert!(app.runner.lines.is_empty(), "{:?}", app.runner.lines);
-        let Some(Dialog::Tags(state)) = &app.dialog else {
-            panic!("the window is still open");
-        };
-        assert_eq!(state.status, "A tag with this name already exists");
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Tags(_))),
+            "the window stays open"
+        );
     }
 
     #[test]

@@ -896,10 +896,6 @@ impl App {
                                 "id={} phase=write result=ok",
                                 self.cmd_seq
                             );
-                            if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
-                                state.loading = false;
-                                state.status = "Done. Refreshing tags…".to_string();
-                            }
                             self.request_tags();
                         } else {
                             log::warn!(
@@ -915,7 +911,6 @@ impl App {
                             if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
                                 state.loading = false;
                                 state.error = error;
-                                state.status = "The command failed".to_string();
                             }
                         }
                     }
@@ -1016,7 +1011,6 @@ impl App {
         }
         if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
             state.loading = false;
-            state.status = "Stopped.".into();
         }
         if was_history {
             if let Some(Dialog::History(state)) = self.dialog.as_mut() {

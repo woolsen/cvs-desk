@@ -550,7 +550,6 @@ impl App {
                 loading: false,
                 focus_name: false,
                 error: String::new(),
-                status: "Tags of a saved cvs log reply".into(),
             })));
             app.status = "Tags of a saved cvs log reply".into();
         }
