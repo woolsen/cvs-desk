@@ -36,9 +36,7 @@ impl App {
                     );
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(self.remote_status_label())
-                            .small()
-                            .weak(),
+                        egui::RichText::new(self.remote_status_label()).weak(),
                     )
                     .on_hover_text(
                         "Repository names are read with rlog -R -l and kept for reuse; Refresh server list reads the whole subtree.",
@@ -68,9 +66,7 @@ impl App {
                 if !hidden.is_empty() {
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(format!("hidden: {}", hidden.join(", ")))
-                            .small()
-                            .weak(),
+                        egui::RichText::new(format!("hidden: {}", hidden.join(", "))).weak(),
                     )
                     .on_hover_text("Hidden by the current view, the Show menu or the scope bar.");
                 }
