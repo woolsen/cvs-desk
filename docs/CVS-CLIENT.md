@@ -104,8 +104,8 @@ cargo test
 cargo test --test real_folder -- --ignored          # a real working copy, read-only
 ```
 
-`tests/cvs_client.rs` runs the program end to end against an in-process pserver: the
-handshake, `noop`, `checkout` (text CRLF, `-kb` bytes, UTC entries), and `-d`.
+`tests/client/` runs the program end to end against an in-process pserver: the handshake,
+`noop`, `checkout` (text CRLF, `-kb` bytes, UTC entries), and `-d`.
 
 ## Desktop integration notes
 

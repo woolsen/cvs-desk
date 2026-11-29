@@ -38,7 +38,7 @@ where it stops.
 
 ## How it is checked
 
-- Unit tests sit beside the rules they cover, and `tests/cvs_client.rs` runs the real `cvs.exe`
+- Unit tests sit beside the rules they cover, and `tests/client/` runs the real `cvs.exe`
   against an in-process pserver: handshake, checkout, `-kb` bytes, and `-d`.
 - `status -l` was compared with CVSNT on real working copies, and both clients agreed on every
   file.

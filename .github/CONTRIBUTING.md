@@ -30,7 +30,7 @@ Small documentation fixes and typo corrections do not need the agreement.
 ```text
 cargo build
 cargo test
-cargo test --test cvs_client
+cargo test --test client
 ```
 
 The optional real-working-copy test is read-only:

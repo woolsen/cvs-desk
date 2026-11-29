@@ -48,12 +48,13 @@ finds the account name anywhere.
 
 ## 3. Tests for the `cvs` program
 
-`tests/cvs_client.rs` runs the actual `cvs.exe` against an in-process pserver, so it needs no
-account and no network. It covers the handshake, `noop`, `--version` and help output, a
-checkout (text CRLF, `-kb` bytes, UTC `Entries`, `-d`), and the no-root error.
+`tests/client/` runs the actual `cvs.exe` against an in-process pserver, so it needs no
+account and no network. The tests are grouped by command: `cli`, `checkout`, `queries`,
+`add_remove`, `tag`, `watch`, `commit`, `update`, `release`, `import`, and `transport`.
+Shared fake-server and working-copy fixtures sit in `common`.
 
 ```text
-cargo test --test cvs_client
+cargo test --test client
 ```
 
 The client's compatibility notes are in `docs/CVS-CLIENT.md`.
