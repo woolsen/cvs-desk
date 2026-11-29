@@ -609,11 +609,20 @@ fn ext(root: &Root, command: &str, cancel: &CancelToken) -> Result<Connection> {
     let rsh = std::env::var("CVS_RSH").unwrap_or_else(|_| "rsh".to_string());
     let server = std::env::var("CVS_SERVER").unwrap_or_else(|_| "cvs".to_string());
     log::debug!(target: "cvsdesk::connect", "phase=spawn method=ext");
-    let mut cmd = shell_command(&rsh);
-    cmd.arg(&root.host).arg(&server).arg("server");
-    let mut conn = spawn(cmd, command)?;
+    let mut conn = spawn(ext_command(root, &rsh, &server), command)?;
     conn.register_canceller(cancel);
     Ok(conn)
+}
+
+/// The shell command `:ext:` runs: `rsh [-l user] host cvs server`. The user is passed only
+/// when the root named one, so a root without it keeps the shell's own default.
+fn ext_command(root: &Root, rsh: &str, server: &str) -> Command {
+    let mut cmd = shell_command(rsh);
+    if root.user_explicit && !root.user.trim().is_empty() {
+        cmd.arg("-l").arg(&root.user);
+    }
+    cmd.arg(&root.host).arg(server).arg("server");
+    cmd
 }
 
 /// A command that may be a `.bat`/`.cmd` script, which Windows needs a shell to start.
@@ -758,6 +767,31 @@ mod tests {
         cancel.register(conn.canceller());
         cancel.cancel();
         assert!(cancel.is_cancelled());
+    }
+
+    #[test]
+    fn an_ext_root_passes_its_user_to_the_shell() {
+        let root = Root::parse(":ext:ann@buildhost:/repo").unwrap();
+        assert_eq!(
+            command_args(ext_command(&root, "rsh", "cvs")),
+            ["-l", "ann", "buildhost", "cvs", "server"]
+        );
+    }
+
+    #[test]
+    fn an_ext_root_without_a_user_lets_the_shell_choose() {
+        let root = Root::parse(":ext:buildhost:/repo").unwrap();
+        assert_eq!(
+            command_args(ext_command(&root, "rsh", "cvs")),
+            ["buildhost", "cvs", "server"]
+        );
+    }
+
+    fn command_args(command: Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
     }
 
     /// Killing the child closes its pipes, so a reader blocked on them sees the end.

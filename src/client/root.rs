@@ -96,6 +96,8 @@ pub struct Root {
     pub key: String,
     pub method: Method,
     pub user: String,
+    /// True when the root text named the user, rather than falling back to the local account.
+    pub user_explicit: bool,
     /// The password written into the root as `user:password@host`, if any. `login` uses it
     /// without asking (login.c:544-547); it is never part of [`Root::key`] or a message.
     pub password: Option<String>,
@@ -115,6 +117,7 @@ impl fmt::Debug for Root {
             .field("key", &self.key)
             .field("method", &self.method)
             .field("user", &self.user)
+            .field("user_explicit", &self.user_explicit)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("host", &self.host)
             .field("port", &self.port)
@@ -138,6 +141,7 @@ impl Root {
                 key: raw.to_string(),
                 method: Method::Local,
                 user: String::new(),
+                user_explicit: false,
                 password: None,
                 host: String::new(),
                 port: 0,
@@ -166,6 +170,7 @@ impl Root {
                 key: raw.to_string(),
                 method,
                 user: String::new(),
+                user_explicit: false,
                 password: None,
                 host: String::new(),
                 port: 0,
@@ -204,6 +209,7 @@ impl Root {
         let at = rest[..path_start]
             .find('@')
             .filter(|&at| !at_is_path(rest, at));
+        let user_explicit = at.is_some();
         let (user, password, host_part) = match at {
             Some(at) => {
                 let info = &rest[..at];
@@ -264,6 +270,7 @@ impl Root {
             key,
             method,
             user,
+            user_explicit,
             password,
             host: host.to_string(),
             port,
@@ -451,6 +458,13 @@ mod tests {
         assert_eq!(root.path, "/repo");
         // The typed root, port included, is what .cvspass is keyed by.
         assert_eq!(root.key, ":pserver:ann@cvshost:2402:/repo");
+    }
+
+    #[test]
+    fn a_root_records_whether_it_names_a_user() {
+        assert!(Root::parse(":ext:ann@cvshost:/repo").unwrap().user_explicit);
+        assert!(!Root::parse(":ext:cvshost:/repo").unwrap().user_explicit);
+        assert!(!Root::parse(r"C:\work\repo").unwrap().user_explicit);
     }
 
     #[test]
