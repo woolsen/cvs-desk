@@ -154,7 +154,6 @@ pub struct CommandRequest {
     /// switch stays before the tag name, where cvs parses it as an option.
     pub delete: bool,
     pub force: bool,
-    pub message_file: String,
     pub revisions: String,
     pub query: bool,
     pub readonly: bool,
@@ -231,9 +230,6 @@ impl CommandRequest {
                 if !self.message.trim().is_empty() {
                     args.push("-m".into());
                     args.push(self.message.trim().to_string());
-                } else if !self.message_file.trim().is_empty() {
-                    args.push("-F".into());
-                    args.push(self.message_file.trim().to_string());
                 }
                 if self.force {
                     args.push("-f".into());

@@ -1,4 +1,4 @@
-//! Commit: the log message, or a file to read it from.
+//! Commit: the log message.
 
 use cvsdesk::cvs::{Cmd, CommandRequest};
 
@@ -8,7 +8,6 @@ use crate::app::{App, OutputKind};
 pub(super) fn show(
     ctx: &egui::Context,
     text: &mut String,
-    file: &mut String,
     force: &mut bool,
     sel_names: &[String],
 ) -> Option<DialogAction> {
@@ -38,10 +37,6 @@ pub(super) fn show(
                     .desired_rows(6)
                     .desired_width(f32::INFINITY),
             );
-            ui.horizontal(|ui| {
-                ui.label("Or read the message from the file:");
-                ui.text_edit_singleline(file);
-            });
             ui.checkbox(force, "Commit even if the file has not changed");
             ui.separator();
             ui.horizontal(|ui| {
@@ -60,13 +55,12 @@ pub(super) fn show(
 }
 
 pub(super) fn apply(app: &mut App, d: Dialog) {
-    let Dialog::Commit { text, file, force } = d else {
+    let Dialog::Commit { text, force } = d else {
         return;
     };
     let mut req = CommandRequest::new(Cmd::Commit);
     req.files = app.selected_local_names();
     req.message = text;
-    req.message_file = file;
     req.force = force;
     app.start(req, OutputKind::Console);
 }

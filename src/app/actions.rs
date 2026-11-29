@@ -137,11 +137,7 @@ impl App {
             self.status = "Select files, or clear the filter to commit this folder".into();
             return;
         }
-        self.open_dialog(Dialog::Commit {
-            text,
-            file: String::new(),
-            force: false,
-        });
+        self.open_dialog(Dialog::Commit { text, force: false });
     }
 
     pub(super) fn cvs_command(&mut self, cmd: Cmd) {

@@ -29,7 +29,6 @@ pub(super) enum Dialog {
     Tags(Box<tags::TagsState>),
     Commit {
         text: String,
-        file: String,
         force: bool,
     },
     Login {
@@ -108,9 +107,7 @@ impl App {
                     &self.prefs,
                 ),
                 Dialog::Tags(state) => tags::show(ctx, state, busy, has_cvs),
-                Dialog::Commit { text, file, force } => {
-                    commit::show(ctx, text, file, force, &sel_names)
-                }
+                Dialog::Commit { text, force } => commit::show(ctx, text, force, &sel_names),
                 Dialog::Login { password, root } => {
                     login::show(ctx, password, root, &recent_roots, busy)
                 }
