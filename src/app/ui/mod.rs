@@ -6,7 +6,7 @@ use cvsdesk::entries::State;
 use crate::app::App;
 
 pub(super) mod diff_view;
-mod files;
+pub(super) mod files;
 mod menu;
 mod output;
 mod status;

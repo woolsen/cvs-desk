@@ -121,20 +121,21 @@ const STICKY_ICON_GAP: f32 = 3.0;
 const MIN_NAME_W: f32 = 80.0;
 
 /// The heading band, its rule, the faint column rules, and the full-cell hover that
-/// marks a heading as clickable.
-const HEADER_BG: egui::Color32 = egui::Color32::from_gray(244);
-const HEADER_LINE: egui::Color32 = egui::Color32::from_gray(206);
-const HEADER_RULE: egui::Color32 = egui::Color32::from_gray(228);
-const HEADER_TEXT: egui::Color32 = egui::Color32::from_gray(74);
+/// marks a heading as clickable. The Tags window draws its own band from the same colors.
+pub(crate) const HEADER_BG: egui::Color32 = egui::Color32::from_gray(244);
+pub(crate) const HEADER_LINE: egui::Color32 = egui::Color32::from_gray(206);
+pub(crate) const HEADER_RULE: egui::Color32 = egui::Color32::from_gray(228);
+pub(crate) const HEADER_TEXT: egui::Color32 = egui::Color32::from_gray(74);
 const HEADER_TEXT_ACTIVE: egui::Color32 = egui::Color32::from_gray(24);
 const HEADER_HOVER: egui::Color32 = egui::Color32::from_gray(236);
 const HEADER_ARROW_SIZE: f32 = 12.0;
 const HEADER_ARROW_GAP: f32 = 4.0;
 
 /// A selected row's band and a hovered row's band. The list paints the full band, so
-/// a run of selected rows reads as one block instead of a stack of stripes.
-const ROW_SELECTED_BG: egui::Color32 = egui::Color32::from_rgb(204, 224, 247);
-const ROW_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(238, 244, 251);
+/// a run of selected rows reads as one block instead of a stack of stripes. The Tags
+/// window paints its rows with the same two colors.
+pub(crate) const ROW_SELECTED_BG: egui::Color32 = egui::Color32::from_rgb(204, 224, 247);
+pub(crate) const ROW_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(238, 244, 251);
 /// The sticky-tag glyph and its folder line; the same muted indigo the tag column used.
 const STICKY_COLOR: egui::Color32 = egui::Color32::from_rgb(90, 90, 120);
 

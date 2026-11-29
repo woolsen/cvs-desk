@@ -833,10 +833,58 @@ impl App {
                             state.tags = tags;
                             state.loading = false;
                             state.error = error;
+                            state.detail = None;
+                            state.detail_loading = false;
+                            state.detail_error.clear();
                             if let Some(selected) = &state.selected {
                                 if !state.tags.iter().any(|tag| &tag.name == selected) {
                                     state.selected = None;
                                     state.confirm = None;
+                                }
+                            }
+                        }
+                    }
+                    TagWait::Detail { tag } => {
+                        // A branch detail is read from its oldest revision; a plain tag
+                        // from its newest. The list still says which kind this tag is.
+                        let newest = match self.dialog.as_ref() {
+                            Some(Dialog::Tags(state)) => state
+                                .tags
+                                .iter()
+                                .find(|known| known.name == tag)
+                                .map_or(true, |known| !known.branch),
+                            _ => true,
+                        };
+                        let detail = cvsdesk::tags::parse_detail(&self.captured, newest);
+                        let error = if code == 0 {
+                            String::new()
+                        } else {
+                            first_error(&self.captured)
+                        };
+                        log::info!(
+                            target: "cvsdesk::tags",
+                            "id={} detail found={} code={} error={}",
+                            self.cmd_seq,
+                            detail.is_some(),
+                            code,
+                            !error.is_empty()
+                        );
+                        if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
+                            state.detail_loading = false;
+                            if state.selected.as_deref() == Some(tag.as_str()) {
+                                match detail {
+                                    Some(detail) => {
+                                        state.detail = Some(detail);
+                                        state.detail_error.clear();
+                                    }
+                                    None => {
+                                        state.detail = None;
+                                        state.detail_error = if error.is_empty() {
+                                            "No revision details for this tag.".to_string()
+                                        } else {
+                                            error
+                                        };
+                                    }
                                 }
                             }
                         }

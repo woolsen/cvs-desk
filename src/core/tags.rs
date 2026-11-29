@@ -31,6 +31,61 @@ impl TagInfo {
     }
 }
 
+/// The change a tag points at, as `cvs log -r<tag>` prints it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagDetail {
+    /// The revision the window shows: the newest revision for a plain tag, and the first
+    /// revision on the branch when the tag names a branch.
+    pub revision: String,
+    pub author: String,
+    /// The date with its time, `2026-11-21 16:20:02`.
+    pub date_time: String,
+    /// The commit message flattened to one line.
+    pub message: String,
+}
+
+/// Read the change a tag points at from a `cvs log -r<tag>` reply.
+///
+/// A plain tag prints one revision per file it covers, so the newest one is the change the
+/// tag was last placed on. A branch tag prints every revision on its branch, and the first
+/// one says when the branch started. `newest` picks between those two readings.
+pub fn parse_detail(lines: &[String], newest: bool) -> Option<TagDetail> {
+    // `cvs log -r<tag>` prints one header and revision block per file. Parsing each file's
+    // section on its own keeps the next file's header out of the previous message.
+    let mut nodes = Vec::new();
+    let mut start = 0;
+    for (index, raw) in lines.iter().enumerate() {
+        if raw.trim_start().starts_with("RCS file:") {
+            nodes.extend(crate::graph::revision_nodes(&lines[start..index]));
+            start = index;
+        }
+    }
+    nodes.extend(crate::graph::revision_nodes(&lines[start..]));
+    let dated: Vec<&crate::graph::RevNode> = nodes
+        .iter()
+        .filter(|node| !node.date_time.is_empty())
+        .collect();
+    let node = if dated.is_empty() {
+        nodes.first()
+    } else if newest {
+        dated
+            .iter()
+            .max_by(|a, b| a.date_time.cmp(&b.date_time))
+            .copied()
+    } else {
+        dated
+            .iter()
+            .min_by(|a, b| a.date_time.cmp(&b.date_time))
+            .copied()
+    }?;
+    Some(TagDetail {
+        revision: node.revision.clone(),
+        author: node.author.clone(),
+        date_time: node.date_time.clone(),
+        message: node.message.clone(),
+    })
+}
+
 /// Read the `symbolic names:` blocks of a `cvs log` reply, merging repeated names.
 ///
 /// The rows come back in the order the log prints them, newest tag first. A name that
@@ -283,6 +338,85 @@ mod tests {
                 ("vendor_acme", true),
                 ("feature_x", true),
             ]
+        );
+    }
+
+    #[test]
+    fn a_plain_tag_detail_comes_from_the_newest_tagged_revision() {
+        let log = lines(
+            "RCS file: /repo/a.txt,v\n\
+             Working file: a.txt\n\
+             symbolic names:\n\
+             \tRelease_1_0: 1.4\n\
+             keyword substitution: kv\n\
+             =============================================================================\n\
+             revision 1.4\n\
+             date: 2026/11/21 16:20:02;  author: ann;  state: Exp;  lines: +2 -1\n\
+             Add the sample project\n\
+             ----------------------------\n\
+             =============================================================================\n\
+             RCS file: /repo/b.txt,v\n\
+             Working file: b.txt\n\
+             symbolic names:\n\
+             \tRelease_1_0: 1.3\n\
+             keyword substitution: kv\n\
+             =============================================================================\n\
+             revision 1.3\n\
+             date: 2026/11/20 11:02:40;  author: bob;  state: Exp;  lines: +1 -1\n\
+             Fix the misplaced brace\n\
+             ----------------------------\n",
+        );
+
+        assert_eq!(
+            parse_detail(&log, true),
+            Some(TagDetail {
+                revision: "1.4".into(),
+                author: "ann".into(),
+                date_time: "2026-11-21 16:20:02".into(),
+                message: "Add the sample project".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_branch_tag_detail_comes_from_its_first_revision() {
+        let log = lines(
+            "RCS file: /repo/a.txt,v\n\
+             Working file: a.txt\n\
+             symbolic names:\n\
+             \tfeature_x: 1.3.0.2\n\
+             keyword substitution: kv\n\
+             =============================================================================\n\
+             revision 1.3.2.2\n\
+             date: 2026/11/20 18:00:00;  author: ann;  state: Exp;  lines: +1 -0\n\
+             Second try\n\
+             ----------------------------\n\
+             revision 1.3.2.1\n\
+             date: 2026/11/20 09:10:00;  author: bob;  state: Exp;  lines: +3 -0\n\
+             Start the branch\n\
+             ----------------------------\n",
+        );
+
+        assert_eq!(
+            parse_detail(&log, false),
+            Some(TagDetail {
+                revision: "1.3.2.1".into(),
+                author: "bob".into(),
+                date_time: "2026-11-20 09:10:00".into(),
+                message: "Start the branch".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_detail_reply_without_revisions_has_nothing_to_show() {
+        assert_eq!(parse_detail(&[], true), None);
+        assert_eq!(
+            parse_detail(
+                &lines("RCS file: a.txt,v\nWorking file: a.txt\nsymbolic names:\n"),
+                true
+            ),
+            None
         );
     }
 

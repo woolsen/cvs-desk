@@ -59,6 +59,7 @@ pub(super) enum DialogAction {
     TagsCreate,
     TagsDelete,
     TagsRetry,
+    TagsDetail,
     Commit,
     Login,
     SavePrefs,
@@ -177,6 +178,10 @@ impl App {
                 self.request_tags();
                 return;
             }
+            DialogAction::TagsDetail => {
+                tags::request_detail(self);
+                return;
+            }
             DialogAction::ListModules => {
                 checkout::list_modules(self);
                 return;
@@ -218,6 +223,7 @@ impl App {
             | DialogAction::TagsCreate
             | DialogAction::TagsDelete
             | DialogAction::TagsRetry
+            | DialogAction::TagsDetail
             | DialogAction::HistoryRefresh
             | DialogAction::UpdateDownload
             | DialogAction::UpdateCancel

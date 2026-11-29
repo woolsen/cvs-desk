@@ -80,12 +80,14 @@ impl OutputKind {
 }
 
 /// What the Tags window is waiting for when a cvs command finishes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TagWait {
     /// A `cvs log -h` reply: fill or refresh the window's list.
     Query,
     /// A create or delete command: when it ends, read the tags again.
     AfterWrite,
+    /// A `cvs log -r<tag>` reply: fill the selected row's details.
+    Detail { tag: String },
 }
 
 /// Why a login command is running: a checkout waiting for its password, or a module list.
@@ -520,8 +522,16 @@ impl App {
                 tags: cvsdesk::tags::parse_log(&log),
                 name: String::new(),
                 branch: false,
-                selected: None,
+                selected: Some("release_1_4".into()),
                 confirm: None,
+                detail: Some(cvsdesk::tags::TagDetail {
+                    revision: "1.4".into(),
+                    author: "ann".into(),
+                    date_time: "2026-11-21 16:20:02".into(),
+                    message: "Add the sample project".into(),
+                }),
+                detail_loading: false,
+                detail_error: String::new(),
                 loading: false,
                 focus_name: false,
                 error: String::new(),

@@ -1,14 +1,38 @@
 //! The Tags window: the tags of the selected files or the current folder, with one place
 //! to create one and one place to delete one. The CVS switches stay behind the buttons.
+//! Picking a tag reads only that tag's log, enough to show the revision, its author, its
+//! time and its message under the list.
 
 use cvsdesk::cvs::{Cmd, CommandRequest};
-use cvsdesk::tags::{self, TagInfo};
+use cvsdesk::tags::{self, TagDetail, TagInfo};
 
 use super::{Dialog, DialogAction};
+use crate::app::ui::files::{
+    HEADER_BG, HEADER_LINE, HEADER_RULE, HEADER_TEXT, ROW_HOVER_BG, ROW_SELECTED_BG,
+};
 use crate::app::ui::{typography, wrap};
 use crate::app::{App, OutputKind, TagWait};
 
 const ERROR: egui::Color32 = egui::Color32::from_rgb(180, 60, 60);
+
+/// How tall the tag list grows before it scrolls.
+const LIST_H: f32 = 230.0;
+/// The two fixed columns after the name. The name takes whatever is left.
+const TYPE_W: f32 = 70.0;
+const REVISION_W: f32 = 96.0;
+/// How far a cell's text sits from its column boundary, clear of the heading's rule.
+const COLUMN_GAP: f32 = 8.0;
+const NAME_INSET: f32 = 6.0;
+/// The name keeps at least this much room, so the fixed columns never squeeze it out.
+const MIN_NAME_W: f32 = 80.0;
+
+const NAME_TEXT: egui::Color32 = egui::Color32::from_gray(38);
+const REVISION_TEXT: egui::Color32 = egui::Color32::from_gray(60);
+const DATE_TEXT: egui::Color32 = egui::Color32::from_gray(74);
+const MUTED: egui::Color32 = egui::Color32::from_gray(110);
+const DOT: egui::Color32 = egui::Color32::from_gray(150);
+/// Branch rows carry the same muted indigo as the file list's sticky-tag glyph.
+const BRANCH: egui::Color32 = egui::Color32::from_rgb(90, 90, 120);
 
 /// What the window is showing and what the user has typed or selected.
 pub(crate) struct TagsState {
@@ -21,6 +45,11 @@ pub(crate) struct TagsState {
     pub(crate) selected: Option<String>,
     /// The tag waiting for the inline "Delete?" confirmation.
     pub(crate) confirm: Option<String>,
+    /// The change the selected tag points at, read from its `cvs log -r<tag>` reply.
+    pub(crate) detail: Option<TagDetail>,
+    pub(crate) detail_loading: bool,
+    /// Why the selected tag's details could not be read; empty when there is no error.
+    pub(crate) detail_error: String,
     pub(crate) loading: bool,
     /// True until the name field has been given the keyboard on the first frame.
     pub(crate) focus_name: bool,
@@ -38,6 +67,9 @@ impl TagsState {
             branch: false,
             selected: None,
             confirm: None,
+            detail: None,
+            detail_loading: false,
+            detail_error: String::new(),
             loading: true,
             focus_name: true,
             error: String::new(),
@@ -129,45 +161,15 @@ pub(super) fn show(
 
             let mut picked = None;
             if !state.tags.is_empty() {
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        egui::Grid::new("tags_grid")
-                            .num_columns(3)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new("Name").strong());
-                                ui.label(egui::RichText::new("Type").strong());
-                                ui.label(egui::RichText::new("Revision").strong());
-                                ui.end_row();
-                                for tag in &state.tags {
-                                    let selected =
-                                        state.selected.as_deref() == Some(tag.name.as_str());
-                                    // Every cell selects the row, so the user does not have
-                                    // to aim at the name column before pressing Delete.
-                                    if ui.selectable_label(selected, &tag.name).clicked()
-                                        || ui.selectable_label(selected, tag.type_label()).clicked()
-                                        || ui
-                                            .selectable_label(selected, tag.revision_label())
-                                            .clicked()
-                                    {
-                                        picked = Some(tag.name.clone());
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                picked = list(ui, state);
+                details(ui, state);
             } else if !state.loading && state.error.is_empty() {
-                ui.label(
-                    egui::RichText::new("No tags in this scope yet.")
-                        .italics()
-                        .weak(),
-                );
+                ui.label(egui::RichText::new("No tags in this scope yet.").weak());
             }
             if let Some(name) = picked {
-                state.selected = Some(name);
-                state.confirm = None;
+                if select(state, name) && action.is_none() {
+                    action = Some(DialogAction::TagsDetail);
+                }
             }
 
             ui.separator();
@@ -206,6 +208,257 @@ pub(super) fn show(
         action = Some(DialogAction::Close);
     }
     action
+}
+
+/// The band and the three text columns, measured from the row's left edge.
+struct Columns {
+    name_w: f32,
+    type_x: f32,
+    revision_x: f32,
+}
+
+impl Columns {
+    fn for_width(width: f32) -> Self {
+        let name_w = (width - NAME_INSET - TYPE_W - REVISION_W).max(MIN_NAME_W);
+        let type_x = NAME_INSET + name_w;
+        Self {
+            name_w,
+            type_x,
+            revision_x: type_x + TYPE_W,
+        }
+    }
+}
+
+/// Take a picked row. The answer says whether its details must be read: a moved selection
+/// drops the old details, and a row whose read failed can try again. A second click on the
+/// row that already shows its details keeps them and starts no command.
+fn select(state: &mut TagsState, name: String) -> bool {
+    let changed = state.selected.as_deref() != Some(name.as_str());
+    state.selected = Some(name);
+    state.confirm = None;
+    if changed {
+        state.detail = None;
+        state.detail_error.clear();
+        state.detail_loading = false;
+    }
+    changed || (state.detail.is_none() && !state.detail_loading)
+}
+
+/// One full-width row per tag. The band, not the text, is the hit target, so a click
+/// anywhere on the line selects the tag the way the file list does.
+fn list(ui: &mut egui::Ui, state: &TagsState) -> Option<String> {
+    let width = ui.available_width();
+    heading(ui, width);
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .id_salt("tags_list")
+        .max_height(LIST_H)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            // Rows sit flush, so a selected line reads as one band instead of a stack of
+            // padded cells; the row's own height carries the spacing.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for tag in &state.tags {
+                let selected = state.selected.as_deref() == Some(tag.name.as_str());
+                if row(ui, tag, selected).clicked() {
+                    picked = Some(tag.name.clone());
+                }
+            }
+        });
+    picked
+}
+
+/// The heading band, painted from the same column geometry as the rows and the same
+/// colors as the file list's heading.
+fn heading(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, typography::LIST_HEADER_H),
+        egui::Sense::hover(),
+    );
+    let columns = Columns::for_width(width);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, HEADER_BG);
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0_f32, HEADER_LINE),
+    );
+    for x in [columns.type_x, columns.revision_x] {
+        painter.vline(
+            rect.left() + x,
+            rect.y_range().shrink(3.0),
+            egui::Stroke::new(1.0_f32, HEADER_RULE),
+        );
+    }
+    for (label, x) in [
+        ("Name", NAME_INSET),
+        ("Type", columns.type_x + COLUMN_GAP),
+        ("Revision", columns.revision_x + COLUMN_GAP),
+    ] {
+        painter.text(
+            egui::pos2(rect.left() + x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            body.clone(),
+            HEADER_TEXT,
+        );
+    }
+}
+
+/// One tag line: full-width selected or hovered band, then the name, kind and revision.
+fn row(ui: &mut egui::Ui, tag: &TagInfo, selected: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, typography::LIST_ROW_H),
+        egui::Sense::click(),
+    );
+    let background = if selected {
+        ROW_SELECTED_BG
+    } else if response.hovered() {
+        ROW_HOVER_BG
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let columns = Columns::for_width(rect.width());
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, background);
+    cell(
+        painter,
+        &body,
+        rect,
+        NAME_INSET,
+        columns.name_w - NAME_INSET - 2.0,
+        &tag.name,
+        NAME_TEXT,
+    );
+    cell(
+        painter,
+        &body,
+        rect,
+        columns.type_x + COLUMN_GAP,
+        TYPE_W - COLUMN_GAP,
+        tag.type_label(),
+        if tag.branch { BRANCH } else { MUTED },
+    );
+    cell(
+        painter,
+        &body,
+        rect,
+        columns.revision_x + COLUMN_GAP,
+        REVISION_W - COLUMN_GAP,
+        tag.revision_label(),
+        REVISION_TEXT,
+    );
+    response.on_hover_text(format!(
+        "{}\nClick to see the revision, author and date",
+        tag.name
+    ))
+}
+
+/// Paint one cell, cut to its column so a long name cannot push the revisions aside.
+fn cell(
+    painter: &egui::Painter,
+    font: &egui::FontId,
+    row: egui::Rect,
+    x: f32,
+    width: f32,
+    text: &str,
+    color: egui::Color32,
+) {
+    let cell = font.size / 2.0;
+    let left = row.left() + x;
+    let clip = egui::Rect::from_min_size(
+        egui::pos2(left, row.top()),
+        egui::vec2(width.max(1.0), row.height()),
+    );
+    let shown = cvsdesk::util::truncate_columns(text, (width / cell) as usize);
+    painter.with_clip_rect(clip).text(
+        egui::pos2(left, row.center().y),
+        egui::Align2::LEFT_CENTER,
+        shown,
+        font.clone(),
+        color,
+    );
+}
+
+/// `2026-11-21 16:20:02` → `2026-11-21 16:20`, the way the file list shows a recorded time.
+fn minute_time(date_time: &str) -> &str {
+    date_time.get(..16).unwrap_or(date_time)
+}
+
+/// The selected tag's change, read only when the row is picked. The heading names the
+/// revision, the line under it is the commit message, and the note says plainly that the
+/// author and date belong to that revision: CVS keeps no author or date for a tag itself.
+fn details(ui: &mut egui::Ui, state: &TagsState) {
+    ui.add_space(6.0);
+    ui.vertical(|ui| {
+        // Keep the window the same height whether or not a row is selected, so picking a
+        // tag does not make the buttons jump.
+        ui.set_min_height(58.0);
+        let Some(tag) = state
+            .selected
+            .as_ref()
+            .and_then(|name| state.tags.iter().find(|tag| &tag.name == name))
+        else {
+            ui.label(
+                egui::RichText::new("Select a tag to see its revision, author and message.").weak(),
+            );
+            return;
+        };
+        if state.detail_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("Reading revision details…")
+                        .small()
+                        .weak(),
+                );
+            });
+            return;
+        }
+        if !state.detail_error.is_empty() {
+            ui.label(
+                egui::RichText::new(&state.detail_error)
+                    .small()
+                    .color(ERROR),
+            );
+            return;
+        }
+        let Some(detail) = &state.detail else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new(if tag.branch {
+                    "First revision on this branch"
+                } else {
+                    "Tagged revision"
+                })
+                .color(MUTED),
+            );
+            ui.label(egui::RichText::new(&detail.revision).strong());
+            ui.label(egui::RichText::new("·").color(DOT));
+            ui.label(egui::RichText::new(&detail.author).strong());
+            ui.label(egui::RichText::new("·").color(DOT));
+            ui.label(egui::RichText::new(minute_time(&detail.date_time)).color(DATE_TEXT));
+        });
+        if !detail.message.is_empty() {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            wrap::label_in(ui, &detail.message, font, false);
+        }
+        ui.label(
+            egui::RichText::new(if tag.branch {
+                "CVS stores no tag author or time; this is the branch's first revision."
+            } else {
+                "CVS stores no tag author or time; this is the tagged revision's last change."
+            })
+            .small()
+            .weak(),
+        );
+    });
 }
 
 /// Create the tag named in the window. The request carries the scope the window was
@@ -266,6 +519,43 @@ pub(super) fn delete(app: &mut App) {
     }
 }
 
+/// Read the change behind the selected tag. One small `cvs log -r<tag>` reply is enough;
+/// the full log of every file in scope is never fetched just to fill this line. A branch
+/// tag prints the revisions on its branch, and the oldest one says when the branch started.
+pub(crate) fn request_detail(app: &mut App) {
+    if app.runner.running {
+        return;
+    }
+    let Some(Dialog::Tags(state)) = app.dialog.as_ref() else {
+        return;
+    };
+    let Some(name) = state.selected.clone() else {
+        return;
+    };
+    if !state.tags.iter().any(|tag| tag.name == name) {
+        return;
+    }
+    let scope = state.scope.clone();
+
+    let mut req = CommandRequest::new(Cmd::Log);
+    req.files = scope;
+    req.revisions = name.clone();
+    app.tag_waiting = Some(TagWait::Detail { tag: name });
+    let previous = app.output;
+    let started = app.start(req, OutputKind::Console);
+    // Reading a tag's details is a background detail; leave the pane the user was reading.
+    app.running_kind = None;
+    app.output = previous;
+    if !started {
+        app.tag_waiting = None;
+    }
+    if let Some(Dialog::Tags(state)) = app.dialog.as_mut() {
+        state.detail = None;
+        state.detail_error.clear();
+        state.detail_loading = started;
+    }
+}
+
 fn tag_request_parts(app: &App) -> Option<(String, bool, Vec<String>, bool)> {
     let Some(Dialog::Tags(state)) = app.dialog.as_ref() else {
         return None;
@@ -293,6 +583,10 @@ fn set_status(app: &mut App, status: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
+
+    use cvsdesk::cvs::Msg;
+
     use super::*;
     use crate::app::tests::app_with_rows;
 
@@ -358,6 +652,53 @@ mod tests {
     }
 
     #[test]
+    fn picking_another_tag_drops_the_details_of_the_last_one() {
+        let mut state = state(&["a.txt"], "");
+        state.tags = vec![
+            TagInfo {
+                name: "Release_1_0".to_string(),
+                branch: false,
+                revision: Some("1.2".to_string()),
+            },
+            TagInfo {
+                name: "Release_2_0".to_string(),
+                branch: false,
+                revision: Some("1.3".to_string()),
+            },
+        ];
+        state.selected = Some("Release_1_0".to_string());
+        state.detail = Some(TagDetail {
+            revision: "1.2".to_string(),
+            author: "bob".to_string(),
+            date_time: "2026-11-19 09:41:13".to_string(),
+            message: "Tag the vendor import".to_string(),
+        });
+
+        assert!(!select(&mut state, "Release_1_0".to_string()));
+        assert!(
+            state.detail.is_some(),
+            "a second click on the same row keeps its details"
+        );
+
+        assert!(select(&mut state, "Release_2_0".to_string()));
+        assert_eq!(state.selected.as_deref(), Some("Release_2_0"));
+        assert!(state.detail.is_none());
+        assert!(!state.detail_loading);
+
+        assert!(
+            select(&mut state, "Release_2_0".to_string()),
+            "a row whose details were never read asks for them again"
+        );
+    }
+
+    #[test]
+    fn a_detail_time_is_shown_to_the_minute() {
+        assert_eq!(minute_time("2026-11-21 16:20:02"), "2026-11-21 16:20");
+        assert_eq!(minute_time("2026-11-21"), "2026-11-21");
+        assert_eq!(minute_time(""), "");
+    }
+
+    #[test]
     fn a_name_already_in_the_list_is_not_created_again() {
         let mut app = app_with_rows(Vec::new());
         let mut state = state(&[], "Release_1_0");
@@ -375,5 +716,123 @@ mod tests {
             panic!("the window is still open");
         };
         assert_eq!(state.status, "A tag with this name already exists");
+    }
+
+    #[test]
+    fn asking_for_a_tag_detail_reads_that_tag_with_cvs_log() {
+        let mut app = app_with_rows(Vec::new());
+        let mut state = state(&["a.txt"], "");
+        state.tags = vec![TagInfo {
+            name: "Release_1_0".to_string(),
+            branch: false,
+            revision: Some("1.2".to_string()),
+        }];
+        state.selected = Some("Release_1_0".to_string());
+        app.dialog = Some(Dialog::Tags(Box::new(state)));
+
+        request_detail(&mut app);
+
+        assert_eq!(
+            app.tag_waiting,
+            Some(TagWait::Detail {
+                tag: "Release_1_0".to_string()
+            })
+        );
+        assert!(
+            line(&app).contains("log -rRelease_1_0 a.txt"),
+            "{}",
+            line(&app)
+        );
+        let Some(Dialog::Tags(state)) = &app.dialog else {
+            panic!("the window is still open");
+        };
+        assert!(state.detail_loading);
+    }
+
+    #[test]
+    fn a_finished_detail_query_fills_the_window_for_the_tag_still_selected() {
+        let mut app = app_with_rows(Vec::new());
+        let mut state = state(&["a.txt"], "");
+        state.tags = vec![TagInfo {
+            name: "Release_1_0".to_string(),
+            branch: false,
+            revision: Some("1.2".to_string()),
+        }];
+        state.selected = Some("Release_1_0".to_string());
+        state.detail_loading = true;
+        app.dialog = Some(Dialog::Tags(Box::new(state)));
+        app.tag_waiting = Some(TagWait::Detail {
+            tag: "Release_1_0".to_string(),
+        });
+
+        let (tx, rx) = channel();
+        app.rx = Some(rx);
+        for text in [
+            "RCS file: /repo/a.txt,v",
+            "Working file: a.txt",
+            "symbolic names:",
+            "\tRelease_1_0: 1.2",
+            "keyword substitution: kv",
+            "=============================================================================",
+            "revision 1.2",
+            "date: 2026/11/19 09:41:13;  author: bob;  state: Exp;",
+            "Tag the vendor import",
+            "----------------------------",
+        ] {
+            tx.send(Msg::Line(text.to_string())).unwrap();
+        }
+        tx.send(Msg::Done(0)).unwrap();
+        app.poll();
+
+        let Some(Dialog::Tags(state)) = &app.dialog else {
+            panic!("the window is still open");
+        };
+        assert_eq!(
+            state.detail,
+            Some(TagDetail {
+                revision: "1.2".to_string(),
+                author: "bob".to_string(),
+                date_time: "2026-11-19 09:41:13".to_string(),
+                message: "Tag the vendor import".to_string(),
+            })
+        );
+        assert!(!state.detail_loading);
+        assert!(state.detail_error.is_empty());
+        assert!(app.tag_waiting.is_none());
+    }
+
+    #[test]
+    fn a_detail_reply_for_a_tag_no_longer_selected_is_dropped() {
+        let mut app = app_with_rows(Vec::new());
+        let mut state = state(&["a.txt"], "");
+        state.tags = vec![TagInfo {
+            name: "Release_1_0".to_string(),
+            branch: false,
+            revision: Some("1.2".to_string()),
+        }];
+        state.selected = Some("Release_2_0".to_string());
+        app.dialog = Some(Dialog::Tags(Box::new(state)));
+        app.tag_waiting = Some(TagWait::Detail {
+            tag: "Release_1_0".to_string(),
+        });
+
+        let (tx, rx) = channel();
+        app.rx = Some(rx);
+        tx.send(Msg::Line("revision 1.2".to_string())).unwrap();
+        tx.send(Msg::Line(
+            "date: 2026/11/19 09:41:13;  author: bob;  state: Exp;".to_string(),
+        ))
+        .unwrap();
+        tx.send(Msg::Line("Tag the vendor import".to_string()))
+            .unwrap();
+        tx.send(Msg::Done(0)).unwrap();
+        app.poll();
+
+        let Some(Dialog::Tags(state)) = &app.dialog else {
+            panic!("the window is still open");
+        };
+        assert!(state.detail.is_none());
+        assert!(!state.detail_loading);
+        assert!(app.tag_waiting.is_none());
     }
 }
