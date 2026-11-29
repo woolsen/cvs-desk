@@ -384,8 +384,7 @@ fn minute_time(date_time: &str) -> &str {
 }
 
 /// The selected tag's change, read only when the row is picked. The heading names the
-/// revision, the line under it is the commit message, and the note says plainly that the
-/// author and date belong to that revision: CVS keeps no author or date for a tag itself.
+/// revision and shows its author and time; the line under it is the commit message.
 fn details(ui: &mut egui::Ui, state: &TagsState) {
     ui.add_space(6.0);
     ui.vertical(|ui| {
@@ -444,15 +443,6 @@ fn details(ui: &mut egui::Ui, state: &TagsState) {
             let font = egui::TextStyle::Body.resolve(ui.style());
             wrap::label_in(ui, &detail.message, font, false);
         }
-        ui.label(
-            egui::RichText::new(if tag.branch {
-                "CVS stores no tag author or time; this is the branch's first revision."
-            } else {
-                "CVS stores no tag author or time; this is the tagged revision's last change."
-            })
-            .small()
-            .weak(),
-        );
     });
 }
 
