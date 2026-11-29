@@ -5,10 +5,9 @@
 //! highlight the whole file before slicing it into rows. [`similar`] does the line
 //! diff; this module turns its operations into the rows the view draws.
 //!
-//! The line model is deliberately exact. A line keeps its own terminator flag, a
-//! file keeps its final-newline flag, and the text is split by `similar` rather than
+//! The line model is deliberately exact: the text is split by `similar` rather than
 //! by [`str::lines`], which would drop a trailing newline and every trailing blank
-//! line. The view can therefore show "no newline at end of file" without guessing.
+//! line.
 
 use std::collections::VecDeque;
 
@@ -120,7 +119,6 @@ pub enum Notice {
     EncodingDiffers,
     BomDiffers,
     LineEndingsDiffer,
-    FinalNewlineDiffers,
     DecodeLossy,
 }
 
@@ -132,19 +130,16 @@ impl Notice {
             Self::EncodingDiffers => "The two versions use different text encodings.",
             Self::BomDiffers => "One version starts with a byte-order mark and the other does not.",
             Self::LineEndingsDiffer => "The content is the same, but the line endings differ.",
-            Self::FinalNewlineDiffers => "One version has no newline at the end of the file.",
             Self::DecodeLossy => "Some bytes could not be decoded; the text may be incomplete.",
         }
     }
 }
 
-/// One numbered line. `text` does not include its terminator; `terminated` is false
-/// only for a final line that has no newline.
+/// One numbered line. `text` does not include its terminator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub no: usize,
     pub text: String,
-    pub terminated: bool,
 }
 
 /// One row of the two-column view.
@@ -226,9 +221,6 @@ impl DiffModel {
         }
         if left.meta.lossy || right.meta.lossy {
             notices.push(Notice::DecodeLossy);
-        }
-        if left.meta.final_newline != right.meta.final_newline {
-            notices.push(Notice::FinalNewlineDiffers);
         }
         let left_endings = left.meta.line_endings;
         let right_endings = right.meta.line_endings;
@@ -343,13 +335,11 @@ fn line_at(diff: &TextDiff<'_, '_, str>, old: bool, index: usize) -> Line {
         diff.new_slice(index)
     }
     .expect("a diff operation always names lines inside its own file");
-    let terminated = raw.ends_with('\n');
     let text = raw.strip_suffix('\n').unwrap_or(raw);
     let text = text.strip_suffix('\r').unwrap_or(text);
     Line {
         no: index + 1,
         text: text.to_string(),
-        terminated,
     }
 }
 
@@ -621,7 +611,6 @@ mod tests {
             Row::Right(line) => {
                 assert_eq!(line.no, 3);
                 assert_eq!(line.text, "c");
-                assert!(line.terminated);
             }
             other => panic!("expected an inserted line, got {other:?}"),
         }
@@ -734,18 +723,10 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_final_newline_is_visible() {
+    fn a_missing_final_newline_is_not_annotated() {
         let model = build("a\nb", "a\nb\n");
         assert_eq!(model.rows.len(), 2);
-        let last = &model.rows[1];
-        match last {
-            Row::Both { left, right, .. } => {
-                assert!(!left.terminated, "the left file has no final newline");
-                assert!(right.terminated, "the right file has one");
-            }
-            other => panic!("expected the final lines, got {other:?}"),
-        }
-        assert!(model.notices.contains(&Notice::FinalNewlineDiffers));
+        assert!(model.notices.is_empty());
     }
 
     #[test]
@@ -755,7 +736,6 @@ mod tests {
         match &model.rows[1] {
             Row::Right(line) => {
                 assert_eq!(line.text, "");
-                assert!(line.terminated);
                 assert_eq!(line.no, 2);
             }
             other => panic!("expected the extra blank line, got {other:?}"),
@@ -776,7 +756,6 @@ mod tests {
         match &model.rows[0] {
             Row::Right(line) => {
                 assert_eq!(line.text, "");
-                assert!(line.terminated);
             }
             other => panic!("expected one added blank line, got {other:?}"),
         }
@@ -864,7 +843,6 @@ mod tests {
         let line = |no, text: &str| Line {
             no,
             text: text.to_string(),
-            terminated: true,
         };
         let rows = pair_replacements(vec![
             Row::Left(line(1, "a")),
@@ -891,7 +869,6 @@ mod tests {
         let line = |no, text: &str| Line {
             no,
             text: text.to_string(),
-            terminated: true,
         };
         let rows = pair_replacements(vec![
             Row::Left(line(1, "a")),

@@ -1295,15 +1295,6 @@ fn paint_side(
         galley.clone(),
         text_color,
     );
-    if !line.terminated {
-        painter.text(
-            egui::pos2(code_left - hscroll + galley.size().x + 8.0, y),
-            Align2::LEFT_CENTER,
-            "\\ No newline at end of file",
-            small_monospace(),
-            NOTICE_BAD,
-        );
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1557,12 +1548,10 @@ mod tests {
             left: Line {
                 no: 1,
                 text: "old".into(),
-                terminated: true,
             },
             right: Line {
                 no: 1,
                 text: "new".into(),
-                terminated: true,
             },
             kind: RowKind::Replace,
         };
@@ -1670,7 +1659,7 @@ mod tests {
     }
 
     #[test]
-    fn the_widget_marks_a_missing_final_newline() {
+    fn a_missing_final_newline_is_not_annotated() {
         let ctx = egui::Context::default();
         crate::app::ui::fonts::install(&ctx);
         let model = model("a\nb", "a\nb\n");
@@ -1699,10 +1688,14 @@ mod tests {
             walk(&clipped.shape, &mut texts);
         }
         assert!(
+            texts.iter().any(|text| text == "b"),
+            "the final line was not drawn: {texts:?}"
+        );
+        assert!(
             texts
                 .iter()
-                .any(|text| text == "\\ No newline at end of file"),
-            "the view hid the missing final newline: {texts:?}"
+                .all(|text| !text.to_lowercase().contains("no newline")),
+            "the view annotated the missing final newline: {texts:?}"
         );
     }
 
