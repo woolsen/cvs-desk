@@ -19,6 +19,11 @@ All notable changes to CVS Desk are recorded here. The format follows
   list** reads the whole subtree and adds folders that are new on the server. A stopped
   read stays stopped for ten minutes, and Refresh asks again at once; a successful commit
   or folder update drops the saved names so a removed file cannot come back.
+- Rows that are only on the server show the head revision, keyword mode and recorded time
+  the repository reports. The visit asks for that one revision (`rlog -r -N -l`) and
+  compresses the stream, so it stays close to the names-only cost; a names-only cache entry
+  is checked once for the details, and **Refresh server list** fills the open folder's
+  details after its subtree name read.
 
 ### Changed
 

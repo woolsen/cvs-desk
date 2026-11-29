@@ -1,21 +1,58 @@
-//! The names a repository holds, read from `cvs rlog -R`.
+//! The names a repository holds, read from `cvs rlog`.
 //!
-//! `rlog -R` prints the repository's RCS file names and nothing else. It does not send a
-//! file's contents, which is what lets the file list show names that are only on the server.
-//! Directories are announced by the server's own `cvs rlog: Logging <path>` lines.
+//! `rlog -R` prints the repository's RCS file names and nothing else. A normal folder read
+//! adds `-r -N -l`, so each file also carries its head revision, commit time and keyword
+//! mode without sending the file's contents or its whole history. Directories are announced
+//! by the server's own `cvs rlog: Logging <path>` lines.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::entries::{Origin, Row, State};
+
+/// The revision fields one repository file reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileDetail {
+    pub name: String,
+    /// The `head:` revision, or the revision block when the header is missing.
+    pub revision: String,
+    /// The commit time as `rlog` prints it, with the date's slashes turned into dashes so
+    /// the list's existing date parser can read it: `2026-11-22 10:04:11`.
+    pub timestamp: String,
+    /// The `-k` option `CVS/Entries` would hold; empty for the default `kv`.
+    pub options: String,
+}
 
 /// The direct files and immediate child folders of one repository folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     pub dirs: Vec<String>,
     pub files: Vec<String>,
+    /// Revision details for the files in this listing. A names-only scan leaves this empty.
+    pub details: Vec<FileDetail>,
+    /// True when the scan asked for revision details. A names-only scan is false, so the
+    /// next visit reads the details even when the names are still fresh.
+    pub detailed: bool,
 }
 
-/// Everything one `rlog -R` read told us about a folder and the folders below it.
+impl Listing {
+    /// The detail row for one file, matched without regard to case.
+    pub fn detail(&self, name: &str) -> Option<&FileDetail> {
+        self.details
+            .iter()
+            .find(|detail| detail.name.eq_ignore_ascii_case(name))
+    }
+
+    /// A case-insensitive lookup for a whole listing, so a merge does not scan the detail
+    /// list once per file.
+    pub fn detail_map(&self) -> HashMap<String, &FileDetail> {
+        self.details
+            .iter()
+            .map(|detail| (detail.name.to_lowercase(), detail))
+            .collect()
+    }
+}
+
+/// Everything one `rlog` read told us about a folder and the folders below it.
 ///
 /// `rlog` without `-l` walks the whole subtree and prints a `Logging` line for every
 /// folder, so the requested folder's listing and its children's listings arrive in the
@@ -30,16 +67,20 @@ pub struct Scan {
 }
 
 /// One direct child the parser has not reported before.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     pub name: String,
     pub is_dir: bool,
+    pub revision: String,
+    pub timestamp: String,
+    pub options: String,
 }
 
 /// One folder inside a scan: its direct children and the names already seen.
 struct Folder {
     dirs: BTreeSet<String>,
     files: BTreeSet<String>,
+    details: BTreeMap<String, FileDetail>,
     seen: HashSet<String>,
 }
 
@@ -48,19 +89,26 @@ impl Folder {
         Self {
             dirs: BTreeSet::new(),
             files: BTreeSet::new(),
+            details: BTreeMap::new(),
             seen: HashSet::new(),
         }
     }
 
     /// Remember one direct name. Returns true when the name is new to this folder.
-    fn remember(&mut self, name: &str, is_dir: bool) -> bool {
+    fn remember(&mut self, name: &str, is_dir: bool, detail: Option<FileDetail>) -> bool {
         if !self.seen.insert(name.to_lowercase()) {
+            if let Some(detail) = detail {
+                self.details.entry(name.to_string()).or_insert(detail);
+            }
             return false;
         }
         if is_dir {
             self.dirs.insert(name.to_string());
         } else {
             self.files.insert(name.to_string());
+            if let Some(detail) = detail {
+                self.details.insert(name.to_string(), detail);
+            }
         }
         true
     }
@@ -69,11 +117,21 @@ impl Folder {
         Listing {
             dirs: self.dirs.into_iter().collect(),
             files: self.files.into_iter().collect(),
+            details: self.details.into_values().collect(),
+            detailed: false,
         }
     }
 }
 
-/// Reads the `rlog -R` lines one at a time.
+/// One file's header and head revision while its block is still arriving.
+struct Pending {
+    relative: String,
+    revision: String,
+    timestamp: String,
+    options: String,
+}
+
+/// Reads the `rlog` lines one at a time.
 ///
 /// It reports each direct child of the requested folder the first time it appears, so the
 /// file list can fill while the reply is still arriving, and it remembers every folder
@@ -82,6 +140,8 @@ pub struct Parser {
     requested: String,
     root: String,
     folders: BTreeMap<String, Folder>,
+    pending: Option<Pending>,
+    detailed: bool,
 }
 
 impl Parser {
@@ -90,6 +150,8 @@ impl Parser {
             requested: clean(requested),
             root: clean(root_path),
             folders: BTreeMap::new(),
+            pending: None,
+            detailed: false,
         }
     }
 
@@ -102,9 +164,77 @@ impl Parser {
             return self.record_dir(&relative);
         }
 
+        if let Some(rest) = line.strip_prefix("RCS file:") {
+            // The next file starts here: the previous one's block, including its log
+            // message, is complete.
+            self.detailed = true;
+            let found = self.flush_pending();
+            let path = rest.trim();
+            if let Some(path) = path.strip_suffix(",v") {
+                if let Some(relative) = relative_to(path, &self.requested, &self.root) {
+                    let parts = folder_parts(&relative);
+                    if !parts.is_empty() && usable_path(&parts, false) {
+                        self.pending = Some(Pending {
+                            relative,
+                            revision: String::new(),
+                            timestamp: String::new(),
+                            options: String::new(),
+                        });
+                    }
+                }
+            }
+            return found;
+        }
+
+        if let Some(pending) = self.pending.as_mut() {
+            if let Some(rest) = line.strip_prefix("head:") {
+                if pending.revision.is_empty() {
+                    pending.revision = rest.trim().to_string();
+                }
+                return None;
+            }
+            if let Some(rest) = line.strip_prefix("revision ") {
+                if pending.revision.is_empty() {
+                    pending.revision = rest.trim().to_string();
+                }
+                return None;
+            }
+            if let Some(rest) = line.strip_prefix("keyword substitution:") {
+                if pending.options.is_empty() {
+                    pending.options = keyword_option(rest.trim());
+                }
+                return None;
+            }
+            if let Some(rest) = line.strip_prefix("date:") {
+                if pending.timestamp.is_empty() {
+                    pending.timestamp = commit_time(rest);
+                }
+                return None;
+            }
+        }
+
         let path = line.strip_suffix(",v")?;
         let relative = relative_to(path, &self.requested, &self.root)?;
-        self.record_file(&relative)
+        self.record_file(&relative, None)
+    }
+
+    /// Finish the file whose header and revision block just ended.
+    fn flush_pending(&mut self) -> Option<Found> {
+        let pending = self.pending.take()?;
+        let detail = if pending.revision.is_empty()
+            && pending.timestamp.is_empty()
+            && pending.options.is_empty()
+        {
+            None
+        } else {
+            Some(FileDetail {
+                name: String::new(),
+                revision: pending.revision,
+                timestamp: pending.timestamp,
+                options: pending.options,
+            })
+        };
+        self.record_file(&pending.relative, detail)
     }
 
     /// Record a folder the server announced. Its name is a child of the folder above it.
@@ -127,7 +257,7 @@ impl Parser {
             .folders
             .entry(parent.clone())
             .or_insert_with(Folder::new)
-            .remember(name, true);
+            .remember(name, true, None);
         let path = if parent.is_empty() {
             name.to_string()
         } else {
@@ -138,6 +268,7 @@ impl Parser {
             Some(Found {
                 name: name.to_string(),
                 is_dir: true,
+                ..Default::default()
             })
         } else {
             None
@@ -145,7 +276,7 @@ impl Parser {
     }
 
     /// Record a file the server announced. Its name is a child of its own folder.
-    fn record_file(&mut self, relative: &str) -> Option<Found> {
+    fn record_file(&mut self, relative: &str, detail: Option<FileDetail>) -> Option<Found> {
         let parts = folder_parts(relative);
         if parts.is_empty() {
             return None;
@@ -157,15 +288,24 @@ impl Parser {
         }
         self.ensure_folders(parents);
         let parent = parents.join("/");
+        let detail = detail.map(|detail| FileDetail {
+            name: name.to_string(),
+            ..detail
+        });
+        let found_detail = detail.clone();
         let added = self
             .folders
             .entry(parent.clone())
             .or_insert_with(Folder::new)
-            .remember(name, false);
+            .remember(name, false, detail);
         if parent.is_empty() && added {
+            let detail = found_detail.unwrap_or_default();
             Some(Found {
                 name: name.to_string(),
                 is_dir: false,
+                revision: detail.revision,
+                timestamp: detail.timestamp,
+                options: detail.options,
             })
         } else {
             None
@@ -180,7 +320,7 @@ impl Parser {
             self.folders
                 .entry(parent)
                 .or_insert_with(Folder::new)
-                .remember(part, true);
+                .remember(part, true, None);
             if !path.is_empty() {
                 path.push('/');
             }
@@ -190,16 +330,35 @@ impl Parser {
     }
 
     /// The complete scan seen so far: the requested folder and every folder below it.
-    pub fn finish(self) -> Scan {
+    pub fn finish(mut self) -> Scan {
+        self.flush_pending();
+        let detailed = self.detailed;
         let mut scan = Scan::default();
         for (path, folder) in self.folders {
+            let mut listing = folder.finish();
+            listing.detailed = detailed;
             if path.is_empty() {
-                scan.listing = folder.finish();
+                scan.listing = listing;
             } else {
-                scan.folders.push((path, folder.finish()));
+                scan.folders.push((path, listing));
             }
         }
         scan
+    }
+}
+
+/// The commit time in a `date:` line, with the date's slashes turned into dashes so the
+/// list's existing `YYYY-MM-DD HH:MM:SS` parser can read it.
+fn commit_time(raw: &str) -> String {
+    raw.split(';').next().unwrap_or("").trim().replace('/', "-")
+}
+
+/// The `-k` option `CVS/Entries` would hold for an RCS keyword mode. The default `kv` is
+/// written as an empty option, the same way CVS writes an ordinary text file.
+fn keyword_option(code: &str) -> String {
+    match code {
+        "" | "kv" => String::new(),
+        other => format!("-k{}", other),
     }
 }
 
@@ -224,11 +383,12 @@ fn usable_path(parts: &[&str], is_dir: bool) -> bool {
     !(!is_dir && parts.last().is_some_and(|name| name.starts_with('.')))
 }
 
-/// Read the output of `cvs rlog -R <requested>`.
+/// Read the output of `cvs rlog` for `requested`.
 ///
-/// `root_path` is the path part of `CVS/Root`; server file names are absolute and start
-/// with it. When a server reports a different prefix (a chroot or a proxy), the requested
-/// folder is used as the fallback anchor.
+/// `-R` lines carry names only; a `-r -N` reply also carries each file's header and head
+/// revision. `root_path` is the path part of `CVS/Root`; server file names are absolute and
+/// start with it. When a server reports a different prefix (a chroot or a proxy), the
+/// requested folder is used as the fallback anchor.
 pub fn parse(lines: &[String], requested: &str, root_path: &str) -> Scan {
     let mut parser = Parser::new(requested, root_path);
     for line in lines {
@@ -247,16 +407,24 @@ pub fn merge_rows(local: Vec<Row>, listing: &Listing) -> Vec<Row> {
         .into_iter()
         .filter(|row| row.origin == Origin::Local)
         .collect();
+    let details = listing.detail_map();
     let found: Vec<Found> = listing
         .files
         .iter()
-        .map(|name| Found {
-            name: name.clone(),
-            is_dir: false,
+        .map(|name| {
+            let detail = details.get(&name.to_lowercase()).copied();
+            Found {
+                name: name.clone(),
+                is_dir: false,
+                revision: detail.map(|d| d.revision.clone()).unwrap_or_default(),
+                timestamp: detail.map(|d| d.timestamp.clone()).unwrap_or_default(),
+                options: detail.map(|d| d.options.clone()).unwrap_or_default(),
+            }
         })
         .chain(listing.dirs.iter().map(|name| Found {
             name: name.clone(),
             is_dir: true,
+            ..Default::default()
         }))
         .collect();
     add_new_rows(&mut rows, &found);
@@ -264,32 +432,57 @@ pub fn merge_rows(local: Vec<Row>, listing: &Listing) -> Vec<Row> {
 }
 
 /// Add names the list does not already know. Local rows win: a name that is present in
-/// any case is not offered twice. Returns how many rows were added.
+/// any case is not offered twice. A remote row that was already added gets the details a
+/// later scan found. Returns how many rows were added.
 pub fn add_new_rows(rows: &mut Vec<Row>, found: &[Found]) -> usize {
-    let mut known: HashSet<String> = rows.iter().map(|row| row.name.to_lowercase()).collect();
+    let mut known: HashMap<String, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.name.to_lowercase(), index))
+        .collect();
     let mut added = 0;
     for name in found {
-        if known.insert(name.name.to_lowercase()) {
-            rows.push(remote_row(&name.name, name.is_dir));
-            added += 1;
+        let key = name.name.to_lowercase();
+        if let Some(&index) = known.get(&key) {
+            let row = &mut rows[index];
+            if row.origin == Origin::Remote
+                && (!name.revision.is_empty()
+                    || !name.timestamp.is_empty()
+                    || !name.options.is_empty())
+            {
+                row.revision = name.revision.clone();
+                row.options = name.options.clone();
+                row.timestamp = name.timestamp.clone();
+                row.binary = has_option(&row.options, "-kb");
+                row.unicode = has_option(&row.options, "-ku");
+            }
+            continue;
         }
+        rows.push(remote_row(name));
+        known.insert(key, rows.len() - 1);
+        added += 1;
     }
     added
 }
 
-fn remote_row(name: &str, is_dir: bool) -> Row {
+fn remote_row(found: &Found) -> Row {
+    let options = found.options.clone();
     Row {
-        name: name.to_string(),
-        is_dir,
+        name: found.name.clone(),
+        is_dir: found.is_dir,
         state: State::Remote,
         origin: Origin::Remote,
-        revision: String::new(),
+        revision: found.revision.clone(),
         tag: String::new(),
-        options: String::new(),
-        timestamp: String::new(),
-        binary: false,
-        unicode: false,
+        binary: has_option(&options, "-kb"),
+        unicode: has_option(&options, "-ku"),
+        options,
+        timestamp: found.timestamp.clone(),
     }
+}
+
+fn has_option(options: &str, wanted: &str) -> bool {
+    options.split(',').any(|option| option.trim() == wanted)
 }
 
 /// The first line that says the listing did not work. `rlog` can report a missing module
@@ -516,6 +709,7 @@ mod tests {
         let listing = Listing {
             files: vec!["a.txt".to_string(), "b.txt".to_string()],
             dirs: vec!["sub".to_string(), "more".to_string()],
+            ..Default::default()
         };
 
         let merged = merge_rows(local, &listing);
@@ -538,6 +732,7 @@ mod tests {
         let listing = Listing {
             files: vec!["readme.txt".to_string()],
             dirs: Vec::new(),
+            ..Default::default()
         };
         let merged = merge_rows(local, &listing);
         assert_eq!(merged.len(), 1);
@@ -550,10 +745,12 @@ mod tests {
         let first = Listing {
             files: vec!["b.txt".to_string()],
             dirs: Vec::new(),
+            ..Default::default()
         };
         let second = Listing {
             files: vec!["c.txt".to_string()],
             dirs: Vec::new(),
+            ..Default::default()
         };
 
         let once = merge_rows(local, &first);
@@ -616,20 +813,91 @@ mod tests {
     }
 
     #[test]
+    fn a_revision_scan_fills_the_remote_rows() {
+        let lines = vec![
+            "RCS file: /srv/cvs/project/sampleproj/docs/a.txt,v".to_string(),
+            "head: 1.2".to_string(),
+            "branch:".to_string(),
+            "locks: strict".to_string(),
+            "access list:".to_string(),
+            "keyword substitution: b".to_string(),
+            "total revisions: 2;	selected revisions: 1".to_string(),
+            "description:".to_string(),
+            "----------------------------".to_string(),
+            "revision 1.2".to_string(),
+            "date: 2026/11/22 10:04:11;  author: ann;  state: Exp;  lines: +1 -0".to_string(),
+            "Fix the sample".to_string(),
+            "============================================================================="
+                .to_string(),
+            "RCS file: /srv/cvs/project/sampleproj/docs/b.txt,v".to_string(),
+            "head: 1.1".to_string(),
+            "keyword substitution: kv".to_string(),
+            "total revisions: 1;	selected revisions: 1".to_string(),
+            "revision 1.1".to_string(),
+            "date: 2026/11/21 09:00:00;  author: bob;  state: Exp;".to_string(),
+            "Initial revision".to_string(),
+        ];
+
+        let scan = parse(&lines, "sampleproj/docs", "/srv/cvs/project");
+        let rows = merge_rows(Vec::new(), &scan.listing);
+
+        assert_eq!(rows[0].name, "a.txt");
+        assert_eq!(rows[0].revision, "1.2");
+        assert_eq!(rows[0].options, "-kb");
+        assert_eq!(rows[0].timestamp, "2026-11-22 10:04:11");
+        assert!(rows[0].binary);
+        assert_eq!(rows[1].name, "b.txt");
+        assert_eq!(rows[1].revision, "1.1");
+        assert_eq!(rows[1].options, "");
+        assert_eq!(rows[1].timestamp, "2026-11-21 09:00:00");
+        assert!(!rows[1].binary);
+    }
+
+    #[test]
+    fn a_later_scan_fills_details_on_an_existing_remote_row() {
+        let listing = Listing {
+            files: vec!["a.txt".to_string()],
+            ..Default::default()
+        };
+        let mut rows = merge_rows(Vec::new(), &listing);
+        assert_eq!(rows[0].revision, "");
+
+        let added = add_new_rows(
+            &mut rows,
+            &[Found {
+                name: "a.txt".to_string(),
+                is_dir: false,
+                revision: "1.2".to_string(),
+                timestamp: "2026-11-22 10:04:11".to_string(),
+                options: "-kb".to_string(),
+            }],
+        );
+
+        assert_eq!(added, 0, "the name was already in the list");
+        assert_eq!(rows[0].revision, "1.2");
+        assert_eq!(rows[0].options, "-kb");
+        assert_eq!(rows[0].timestamp, "2026-11-22 10:04:11");
+        assert!(rows[0].binary);
+    }
+
+    #[test]
     fn names_found_by_the_parser_can_be_added_to_rows_as_they_arrive() {
         let mut rows = vec![row("local.txt", false)];
         let found = vec![
             Found {
                 name: "local.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
             Found {
                 name: "server.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
             Found {
                 name: "more".to_string(),
                 is_dir: true,
+                ..Default::default()
             },
         ];
 

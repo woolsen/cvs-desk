@@ -803,6 +803,7 @@ fn server_rows_join_the_list_and_stay_out_of_local_commands() {
     app.apply_remote_listing(Listing {
         files: vec!["a.txt".to_string(), "b.txt".to_string()],
         dirs: vec!["sub".to_string(), "more".to_string()],
+        ..Default::default()
     });
 
     assert_eq!(app.rows.len(), 4);
@@ -885,10 +886,12 @@ fn a_new_server_listing_replaces_the_previous_server_rows() {
     app.apply_remote_listing(Listing {
         files: vec!["b.txt".to_string()],
         dirs: Vec::new(),
+        ..Default::default()
     });
     app.apply_remote_listing(Listing {
         files: vec!["c.txt".to_string()],
         dirs: Vec::new(),
+        ..Default::default()
     });
 
     assert_eq!(app.rows.len(), 2);
@@ -902,6 +905,7 @@ fn a_listing_marks_the_remote_side_ready() {
     app.apply_remote_listing(Listing {
         files: vec!["b.txt".to_string()],
         dirs: Vec::new(),
+        ..Default::default()
     });
 
     assert_eq!(app.remote_state, RemoteState::Ready);
@@ -934,6 +938,7 @@ fn the_state_sheet_counts_only_rows_from_the_working_copy() {
     app.apply_remote_listing(Listing {
         files: vec!["b.txt".to_string()],
         dirs: vec!["more".to_string()],
+        ..Default::default()
     });
 
     let sheet = app.build_state_sheet();
@@ -953,6 +958,7 @@ fn a_server_only_selection_does_not_run_a_local_command() {
     app.apply_remote_listing(Listing {
         files: vec!["b.txt".to_string()],
         dirs: Vec::new(),
+        ..Default::default()
     });
     app.selected = HashSet::from([1]);
 
@@ -977,6 +983,7 @@ fn window_with_server_names(files: &[&str], dirs: &[&str]) -> App {
     app.apply_remote_listing(Listing {
         files: files.iter().map(|name| name.to_string()).collect(),
         dirs: dirs.iter().map(|name| name.to_string()).collect(),
+        ..Default::default()
     });
     app
 }
@@ -1220,6 +1227,7 @@ fn a_single_file_fetch_keeps_the_cached_server_names() {
         Listing {
             files: vec!["report.txt".to_string()],
             dirs: Vec::new(),
+            ..Default::default()
         },
         server_cache::now(),
         1,
@@ -1573,6 +1581,7 @@ fn a_server_only_selection_does_not_open_a_commit_dialog() {
     app.apply_remote_listing(Listing {
         files: vec!["b.txt".to_string()],
         dirs: Vec::new(),
+        ..Default::default()
     });
     app.selected = HashSet::from([1]);
 
@@ -1672,6 +1681,7 @@ fn a_commit_that_finished_drops_the_saved_server_names_before_the_read() {
             Listing {
                 files: vec!["gone.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             server_cache::now(),
             1,

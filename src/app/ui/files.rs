@@ -2110,6 +2110,7 @@ mod tests {
         app.apply_remote_listing(cvsdesk::remote::Listing {
             files: vec!["server.txt".to_string()],
             dirs: Vec::new(),
+            ..Default::default()
         });
 
         let frame = run_list(&ctx, &mut app, Vec::new());

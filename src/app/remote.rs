@@ -1,16 +1,16 @@
 //! The server-name listing that is merged into the working copy's file list.
 //!
 //! It is deliberately separate from [`crate::cvs::Runner`]: browsing must not take the one
-//! command slot, print into the console, or make the window wait. `cvs rlog -R -l` sends
-//! only the names in the open folder, so one read stays small even when the folder sits on
-//! top of a huge subtree. The listing runs in this process through `engine::run`.
+//! command slot, print into the console, or make the window wait. `cvs rlog -r -N -l` sends
+//! the names in the open folder plus each file's head revision, commit time and keyword
+//! mode, but not the file's contents or its whole history. The listing runs in this process
+//! through `engine::run`.
 //!
-//! Every folder is read on its own with `rlog -R -l` and remembered in
-//! [`cvsdesk::server_cache`]. That read lists the folder's files but not its folders, so it
-//! stays fast above a huge tree; the folders already known are kept, and **Refresh server
-//! list** reads the whole subtree to find folders that are new on the server. A scan that
-//! outlives the folder it started in finishes in a background thread and still fills the
-//! cache.
+//! Every folder is read on its own and remembered in [`cvsdesk::server_cache`]. That read
+//! lists the folder's files but not its folders, so it stays fast above a huge tree; the
+//! folders already known are kept, and **Refresh server list** reads the whole subtree to
+//! find folders that are new on the server. A scan that outlives the folder it started in
+//! finishes in a background thread and still fills the cache.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -203,7 +203,7 @@ impl App {
                 } else {
                     self.apply_remote_partial(&entry.listing);
                 }
-                if entry.complete && entry.is_fresh(now) && !checking {
+                if entry.complete && entry.is_fresh(now) && entry.listing.detailed && !checking {
                     self.remote_state = RemoteState::Ready;
                     log::debug!(
                         target: "cvsdesk::remote",
@@ -580,6 +580,9 @@ impl App {
                     self.apply_files_only(&scan, files_entry);
                 } else {
                     self.apply_remote_listing(scan.listing);
+                    // Refresh read names for the whole subtree; the open folder still
+                    // needs its revision details, and one small read fills them.
+                    self.start_remote_scan(true);
                 }
             }
             Ok(0) if missing => {
@@ -704,6 +707,9 @@ impl App {
                 if current && self.remote.is_none() {
                     self.apply_remote_listing(finished.scan.listing.clone());
                     self.remote_state = RemoteState::Ready;
+                    if self.remote_enabled {
+                        self.start_remote_scan(true);
+                    }
                 }
             }
         } else if missing {
@@ -838,16 +844,24 @@ impl App {
     /// Add the names of a partial listing without dropping anything. Only a complete
     /// listing may remove a row.
     pub(super) fn apply_remote_partial(&mut self, listing: &Listing) {
+        let details = listing.detail_map();
         let found: Vec<Found> = listing
             .files
             .iter()
-            .map(|name| Found {
-                name: name.clone(),
-                is_dir: false,
+            .map(|name| {
+                let detail = details.get(&name.to_lowercase()).copied();
+                Found {
+                    name: name.clone(),
+                    is_dir: false,
+                    revision: detail.map(|d| d.revision.clone()).unwrap_or_default(),
+                    timestamp: detail.map(|d| d.timestamp.clone()).unwrap_or_default(),
+                    options: detail.map(|d| d.options.clone()).unwrap_or_default(),
+                }
             })
             .chain(listing.dirs.iter().map(|name| Found {
                 name: name.clone(),
                 is_dir: true,
+                ..Default::default()
             }))
             .collect();
         self.apply_remote_names(&found);
@@ -890,12 +904,9 @@ impl App {
         scan: &Scan,
     ) -> Option<Arc<server_cache::Entry>> {
         let key = server_cache::key(root, repo);
-        let entry = self.remote_cache.put_files(
-            key,
-            scan.listing.files.clone(),
-            server_cache::now(),
-            seq,
-        )?;
+        let entry =
+            self.remote_cache
+                .put_files(key, scan.listing.clone(), server_cache::now(), seq)?;
         log::info!(
             target: "cvsdesk::remote",
             "phase=cache result=files files={} folders={} complete={}",
@@ -1023,13 +1034,15 @@ impl App {
     }
 }
 
-/// The arguments that read a folder's names. `-l` reads only the files directly in the
-/// folder; without it the whole subtree is read, which also tells us its folders but can
-/// take minutes above a huge tree. A Refresh pays that cost on purpose; a visit does not.
+/// The arguments that read a folder. A visit reads only the direct files (`-l`) and asks
+/// for their head revision, commit time and keyword mode (`-r -N`); `-N` keeps the huge
+/// symbolic-name block out of the reply. A Refresh reads the whole subtree for names only.
 fn scan_args(repo: &str, files_only: bool) -> Vec<String> {
-    let mut args = vec!["rlog".to_string(), "-R".to_string()];
+    let mut args = vec!["-z9".to_string(), "rlog".to_string()];
     if files_only {
-        args.push("-l".to_string());
+        args.extend(["-r", "-N", "-l"].iter().map(|arg| arg.to_string()));
+    } else {
+        args.push("-R".to_string());
     }
     args.push(repo.to_string());
     args
@@ -1075,13 +1088,17 @@ mod tests {
     use std::time::Duration;
 
     use cvsdesk::entries::{Origin, State};
-    use cvsdesk::remote::{Found, Listing};
+    use cvsdesk::remote::{FileDetail, Found, Listing};
 
     use crate::app::tests::{app_with_rows, row};
 
     fn cache(cache: &mut Cache, root: &str, repository: &str, entry: Listing, complete: bool) {
         let key = server_cache::key(root, repository);
         let now = server_cache::now();
+        let entry = Listing {
+            detailed: true,
+            ..entry
+        };
         if complete {
             cache.put_complete(key, entry, now, 1, None);
         } else {
@@ -1097,14 +1114,17 @@ mod tests {
             Found {
                 name: "server.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
             Found {
                 name: "LOCAL.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
             Found {
                 name: "more".to_string(),
                 is_dir: true,
+                ..Default::default()
             },
         ]);
 
@@ -1124,6 +1144,7 @@ mod tests {
         app.apply_remote_names(&[Found {
             name: "b.txt".to_string(),
             is_dir: false,
+            ..Default::default()
         }]);
 
         assert_eq!(
@@ -1140,10 +1161,12 @@ mod tests {
             Found {
                 name: "old.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
             Found {
                 name: "keep.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
         ]);
         let keep = app
@@ -1156,6 +1179,7 @@ mod tests {
         app.apply_remote_listing(Listing {
             files: vec!["keep.txt".to_string(), "new.txt".to_string()],
             dirs: Vec::new(),
+            ..Default::default()
         });
 
         assert!(!app.rows.iter().any(|row| row.name == "old.txt"));
@@ -1171,6 +1195,7 @@ mod tests {
         app.apply_remote_names(&[Found {
             name: "keep.txt".to_string(),
             is_dir: false,
+            ..Default::default()
         }]);
 
         app.stop_remote_listing();
@@ -1197,6 +1222,7 @@ mod tests {
             Listing {
                 files: vec!["cached.txt".to_string()],
                 dirs: vec!["more".to_string()],
+                ..Default::default()
             },
             true,
         );
@@ -1207,6 +1233,63 @@ mod tests {
         assert_eq!(app.remote_state, RemoteState::Ready);
         assert!(app.rows.iter().any(|row| row.name == "cached.txt"));
         assert!(app.rows.iter().any(|row| row.name == "more"));
+    }
+
+    #[test]
+    fn a_listing_fills_the_revision_columns_on_server_rows() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+
+        app.apply_remote_listing(Listing {
+            files: vec!["server.txt".to_string()],
+            details: vec![FileDetail {
+                name: "server.txt".to_string(),
+                revision: "1.2".to_string(),
+                timestamp: "2026-11-22 10:04:11".to_string(),
+                options: "-kb".to_string(),
+            }],
+            detailed: true,
+            ..Default::default()
+        });
+
+        let row = app
+            .rows
+            .iter()
+            .find(|row| row.name == "server.txt")
+            .expect("the server row was added");
+        assert_eq!(row.revision, "1.2");
+        assert_eq!(row.options, "-kb");
+        assert_eq!(row.timestamp, "2026-11-22 10:04:11");
+        assert!(row.binary);
+        assert_eq!(row.state, State::Remote);
+    }
+
+    #[test]
+    fn a_names_only_cache_is_checked_for_details() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        let key = server_cache::key(&app.root, &app.repository);
+        app.remote_cache.put_complete(
+            key,
+            Listing {
+                files: vec!["cached.txt".to_string()],
+                dirs: Vec::new(),
+                ..Default::default()
+            },
+            server_cache::now(),
+            1,
+            None,
+        );
+
+        app.start_remote_listing();
+
+        assert!(
+            app.remote.is_some(),
+            "a names-only entry must be read again for its revision details"
+        );
+        assert_eq!(app.remote_state, RemoteState::Loading);
+        assert!(app.rows.iter().any(|row| row.name == "cached.txt"));
     }
 
     #[test]
@@ -1222,6 +1305,7 @@ mod tests {
             Listing {
                 files: vec!["old.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             now - server_cache::FRESH_SECONDS - 1,
             1,
@@ -1247,6 +1331,7 @@ mod tests {
             Listing {
                 files: vec!["stopped.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             server_cache::now() - PARTIAL_SECONDS - 1,
             1,
@@ -1274,6 +1359,7 @@ mod tests {
             Listing {
                 files: vec!["stopped.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             false,
         );
@@ -1293,8 +1379,10 @@ mod tests {
         assert_eq!(
             scan_args("sampleproj/docs", true),
             vec![
+                "-z9".to_string(),
                 "rlog".to_string(),
-                "-R".to_string(),
+                "-r".to_string(),
+                "-N".to_string(),
                 "-l".to_string(),
                 "sampleproj/docs".to_string()
             ],
@@ -1303,6 +1391,7 @@ mod tests {
         assert_eq!(
             scan_args("sampleproj/docs", false),
             vec![
+                "-z9".to_string(),
                 "rlog".to_string(),
                 "-R".to_string(),
                 "sampleproj/docs".to_string()
@@ -1317,6 +1406,7 @@ mod tests {
         app.apply_remote_names(&[Found {
             name: "kept.txt".to_string(),
             is_dir: false,
+            ..Default::default()
         }]);
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
@@ -1328,6 +1418,7 @@ mod tests {
             Listing {
                 files: vec!["new.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             false,
         );
@@ -1350,6 +1441,7 @@ mod tests {
             Listing {
                 files: vec!["too-old.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             server_cache::now() - server_cache::MAX_AGE_SECONDS - 1,
             1,
@@ -1377,6 +1469,7 @@ mod tests {
         app.apply_remote_names(&[Found {
             name: "keep.txt".to_string(),
             is_dir: false,
+            ..Default::default()
         }]);
         app.remote_state = RemoteState::Stopped;
 
@@ -1390,12 +1483,14 @@ mod tests {
             listing: Listing {
                 files: vec!["top.txt".to_string()],
                 dirs: vec!["sub".to_string()],
+                ..Default::default()
             },
             folders: vec![(
                 "sub".to_string(),
                 Listing {
                     files: vec!["doc.txt".to_string()],
                     dirs: Vec::new(),
+                    ..Default::default()
                 },
             )],
         };
@@ -1421,6 +1516,7 @@ mod tests {
             Listing {
                 files: vec!["gone.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             server_cache::now(),
             1,
@@ -1430,6 +1526,7 @@ mod tests {
             listing: Listing {
                 files: Vec::new(),
                 dirs: vec!["sub".to_string()],
+                ..Default::default()
             },
             folders: vec![("sub".to_string(), Listing::default())],
         };
@@ -1452,6 +1549,7 @@ mod tests {
             Listing {
                 files: vec!["old.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             server_cache::now(),
             1,
@@ -1461,6 +1559,7 @@ mod tests {
             listing: Listing {
                 files: Vec::new(),
                 dirs: Vec::new(),
+                ..Default::default()
             },
             folders: Vec::new(),
         };
@@ -1478,6 +1577,7 @@ mod tests {
             listing: Listing {
                 files: vec!["old.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             folders: Vec::new(),
         };
@@ -1518,6 +1618,7 @@ mod tests {
                 listing: Listing {
                     files: vec!["late.txt".to_string()],
                     dirs: Vec::new(),
+                    ..Default::default()
                 },
                 folders: Vec::new(),
             },
@@ -1541,6 +1642,7 @@ mod tests {
             Listing {
                 files: vec!["old.txt".to_string()],
                 dirs: vec!["server".to_string()],
+                ..Default::default()
             },
             server_cache::now(),
             1,
@@ -1550,16 +1652,19 @@ mod tests {
             Found {
                 name: "server".to_string(),
                 is_dir: true,
+                ..Default::default()
             },
             Found {
                 name: "old.txt".to_string(),
                 is_dir: false,
+                ..Default::default()
             },
         ]);
         let scan = Scan {
             listing: Listing {
                 files: vec!["new.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             folders: Vec::new(),
         };
@@ -1592,6 +1697,7 @@ mod tests {
             Listing {
                 files: vec!["old.txt".to_string()],
                 dirs: vec!["server".to_string()],
+                ..Default::default()
             },
             server_cache::now(),
             1,
@@ -1600,6 +1706,7 @@ mod tests {
             listing: Listing {
                 files: vec!["new.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             folders: Vec::new(),
         };
@@ -1629,6 +1736,7 @@ mod tests {
         app.apply_remote_names(&[Found {
             name: "gone.txt".to_string(),
             is_dir: false,
+            ..Default::default()
         }]);
         let key = server_cache::key(&app.root, &app.repository);
         app.detached.push(Detached {
@@ -1666,6 +1774,7 @@ mod tests {
             Listing {
                 files: vec!["cached.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             false,
         );
@@ -1716,6 +1825,7 @@ mod tests {
             listing: Listing {
                 files: vec!["new.txt".to_string()],
                 dirs: Vec::new(),
+                ..Default::default()
             },
             folders: Vec::new(),
         };
@@ -1739,6 +1849,7 @@ mod tests {
                 listing: Listing {
                     files: vec!["old.txt".to_string()],
                     dirs: Vec::new(),
+                    ..Default::default()
                 },
                 folders: Vec::new(),
             },

@@ -855,6 +855,20 @@ mod tests {
     }
 
     #[test]
+    fn a_server_row_date_sorts_like_an_entries_date() {
+        let mut server = row("server.txt", false);
+        server.timestamp = "2026-11-22 10:04:11".into();
+        let mut local = row("local.txt", false);
+        local.timestamp = "Sat Nov 21 09:14:03 2026".into();
+
+        assert_eq!(
+            compare_rows(SortKey::Date, true, &server, &local),
+            Ordering::Greater,
+            "the server's dash date must sort after the entries' asctime date"
+        );
+    }
+
+    #[test]
     fn the_order_cache_is_reused_until_it_is_marked_stale() {
         let mut app = app_with_rows(vec![row("a.txt", false), row("b.txt", false)]);
         app.ensure_order();
@@ -1046,6 +1060,7 @@ mod tests {
         app.apply_remote_listing(Listing {
             files: vec!["remote.txt".to_string()],
             dirs: vec!["RemoteFolder".to_string()],
+            ..Default::default()
         });
         app.search = "remote.txt".into();
         app.order_dirty = true;

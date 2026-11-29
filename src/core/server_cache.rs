@@ -5,11 +5,11 @@
 //! than an hour old is reused without asking the server, an older one is shown first and
 //! checked in the background, and anything older than a week is forgotten.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::remote::Listing;
+use crate::remote::{FileDetail, Listing};
 
 /// How long a complete listing may be reused without asking the server again.
 pub const FRESH_SECONDS: u64 = 60 * 60;
@@ -228,7 +228,7 @@ impl Cache {
     pub fn put_files(
         &mut self,
         key: String,
-        files: Vec<String>,
+        listing: Listing,
         checked: u64,
         seq: u64,
     ) -> Option<Arc<Entry>> {
@@ -236,11 +236,15 @@ impl Cache {
         if old.as_ref().is_some_and(|entry| entry.seq > seq) {
             return None;
         }
-        let (dirs, complete) = match &old {
-            Some(entry) => (entry.listing.dirs.clone(), entry.complete),
-            None => (Vec::new(), false),
+        let dirs = old
+            .as_ref()
+            .map(|entry| entry.listing.dirs.clone())
+            .unwrap_or_default();
+        let listing = Listing {
+            dirs,
+            detailed: true,
+            ..listing
         };
-        let listing = Listing { files, dirs };
         if Self::count(&listing) > self.max_names {
             return None;
         }
@@ -248,7 +252,7 @@ impl Cache {
             key.clone(),
             Entry {
                 listing,
-                complete,
+                complete: old.as_ref().is_some_and(|entry| entry.complete),
                 checked,
                 seq,
             },
@@ -410,6 +414,11 @@ impl Cache {
                 listing: Listing {
                     dirs: string_list(folder.get("dirs")),
                     files: string_list(folder.get("files")),
+                    details: detail_list(folder.get("details")),
+                    detailed: folder
+                        .get("detailed")
+                        .and_then(toml::Value::as_bool)
+                        .unwrap_or(false),
                 },
                 complete: folder
                     .get("complete")
@@ -466,8 +475,13 @@ impl Cache {
                 toml::Value::Integer(i64::try_from(entry.checked).unwrap_or(i64::MAX)),
             );
             folder.insert("complete".into(), toml::Value::Boolean(entry.complete));
+            folder.insert(
+                "detailed".into(),
+                toml::Value::Boolean(entry.listing.detailed),
+            );
             folder.insert("dirs".into(), string_array(&entry.listing.dirs));
             folder.insert("files".into(), string_array(&entry.listing.files));
+            folder.insert("details".into(), detail_array(&entry.listing.details));
             folders.push(toml::Value::Table(folder));
         }
         table.insert("folder".into(), toml::Value::Array(folders));
@@ -513,7 +527,79 @@ fn union(old: &Listing, new: &Listing) -> Listing {
             files.push(name.clone());
         }
     }
-    Listing { dirs, files }
+    let mut details: BTreeMap<String, FileDetail> = old
+        .details
+        .iter()
+        .cloned()
+        .map(|detail| (detail.name.to_lowercase(), detail))
+        .collect();
+    for detail in &new.details {
+        details.insert(detail.name.to_lowercase(), detail.clone());
+    }
+    Listing {
+        dirs,
+        files,
+        details: details.into_values().collect(),
+        detailed: old.detailed || new.detailed,
+    }
+}
+
+fn detail_list(value: Option<&toml::Value>) -> Vec<FileDetail> {
+    value
+        .and_then(toml::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let table = item.as_table()?;
+                    let name = table.get("name")?.as_str()?.to_string();
+                    Some(FileDetail {
+                        name,
+                        revision: table
+                            .get("revision")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        timestamp: table
+                            .get("timestamp")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        options: table
+                            .get("options")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn detail_array(details: &[FileDetail]) -> toml::Value {
+    toml::Value::Array(
+        details
+            .iter()
+            .map(|detail| {
+                let mut table = toml::Table::new();
+                table.insert("name".into(), toml::Value::String(detail.name.clone()));
+                table.insert(
+                    "revision".into(),
+                    toml::Value::String(detail.revision.clone()),
+                );
+                table.insert(
+                    "timestamp".into(),
+                    toml::Value::String(detail.timestamp.clone()),
+                );
+                table.insert(
+                    "options".into(),
+                    toml::Value::String(detail.options.clone()),
+                );
+                toml::Value::Table(table)
+            })
+            .collect(),
+    )
 }
 
 fn string_list(value: Option<&toml::Value>) -> Vec<String> {
@@ -546,6 +632,8 @@ mod tests {
         Listing {
             files: files.iter().map(|name| name.to_string()).collect(),
             dirs: dirs.iter().map(|name| name.to_string()).collect(),
+            details: Vec::new(),
+            detailed: false,
         }
     }
 
@@ -648,7 +736,7 @@ mod tests {
 
         cache.put_complete(k.clone(), listing(&["old.txt"], &["sub"]), NOW, 1, None);
         let entry = cache
-            .put_files(k.clone(), vec!["new.txt".to_string()], NOW + 1, 2)
+            .put_files(k.clone(), listing(&["new.txt"], &[]), NOW + 1, 2)
             .expect("the files were stored");
 
         assert!(
@@ -666,7 +754,7 @@ mod tests {
 
         cache.put_partial(k.clone(), listing(&["old.txt"], &["sub"]), NOW, 1);
         let entry = cache
-            .put_files(k.clone(), vec!["new.txt".to_string()], NOW + 1, 2)
+            .put_files(k.clone(), listing(&["new.txt"], &[]), NOW + 1, 2)
             .expect("the files were stored");
 
         assert!(!entry.complete);
@@ -681,7 +769,7 @@ mod tests {
 
         cache.put_complete(k.clone(), listing(&["new.txt"], &[]), NOW, 5, None);
         assert!(cache
-            .put_files(k.clone(), vec!["old.txt".to_string()], NOW, 4)
+            .put_files(k.clone(), listing(&["old.txt"], &[]), NOW, 4)
             .is_none());
 
         let entry = cache.get(&k).expect("the entry was stored");
@@ -849,6 +937,53 @@ mod tests {
         assert_eq!(entry.listing.dirs, vec!["database", "sub"]);
         assert!(!loaded.is_dirty());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_saved_listing_keeps_revision_details() {
+        let path = temp_file("details");
+        let root = ":pserver:ann@host:/repo";
+        let mut cache = Cache::default();
+        let mut entry = listing(&["a.txt"], &[]);
+        entry.detailed = true;
+        entry.details = vec![FileDetail {
+            name: "a.txt".to_string(),
+            revision: "1.2".to_string(),
+            timestamp: "2026-11-22 10:04:11".to_string(),
+            options: "-kb".to_string(),
+        }];
+        cache.put_complete(key(root, "sampleproj/docs"), entry, NOW, 1, None);
+        cache.save(&path).expect("the cache is written");
+
+        let mut loaded = Cache::load(&path, NOW + 1);
+        let entry = loaded
+            .get(&key(root, "sampleproj/docs"))
+            .expect("the folder was saved");
+
+        assert!(entry.listing.detailed);
+        assert_eq!(entry.listing.files, vec!["a.txt"]);
+        assert_eq!(
+            entry.listing.details,
+            vec![FileDetail {
+                name: "a.txt".to_string(),
+                revision: "1.2".to_string(),
+                timestamp: "2026-11-22 10:04:11".to_string(),
+                options: "-kb".to_string(),
+            }]
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_only_scan_is_marked_detailed() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        let entry = cache
+            .put_files(k, listing(&["new.txt"], &[]), NOW, 1)
+            .expect("the files were stored");
+
+        assert!(entry.listing.detailed);
     }
 
     #[test]
