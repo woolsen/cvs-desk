@@ -2,7 +2,7 @@
 
 use cvsdesk::cvs::{Cmd, CommandRequest};
 
-use crate::app::dialogs::Dialog;
+use crate::app::dialogs::{ConnectionForm, Dialog};
 use crate::app::files::SortKey;
 use crate::app::{App, OutputKind};
 
@@ -52,7 +52,7 @@ impl App {
                             release: String::new(),
                             message: String::new(),
                             module: String::new(),
-                            root: self.default_connection(),
+                            connection: ConnectionForm::from_root(&self.default_connection()),
                         });
                         ui.close();
                     }
@@ -299,7 +299,7 @@ impl App {
                     if login.clicked() {
                         self.open_dialog(Dialog::Login {
                             password: String::new(),
-                            root: self.default_connection(),
+                            connection: ConnectionForm::from_root(&self.default_connection()),
                         });
                         ui.close();
                     }

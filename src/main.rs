@@ -147,6 +147,9 @@ fn main() -> eframe::Result<()> {
             // Open the Preferences dialog at startup, so a check can photograph it.
             #[cfg(debug_assertions)]
             "--show-prefs" => dev.prefs = true,
+            // Open the Checkout dialog, so a check can photograph it with no server.
+            #[cfg(debug_assertions)]
+            "--show-checkout" => dev.checkout = true,
             // Open the Tags window filled from a saved `cvs log -h` reply.
             #[cfg(debug_assertions)]
             "--show-tags" => dev.tags = true,

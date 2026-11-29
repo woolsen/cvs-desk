@@ -1786,7 +1786,7 @@ fn a_failed_checkout_comes_back_with_its_fields() {
         panic!("the failed checkout must come back as a window");
     };
     assert_eq!(state.module, "proj");
-    assert_eq!(state.root, ":pserver:ann@host:/repo");
+    assert_eq!(state.connection.root(), ":pserver:ann@host:/repo");
     assert!(
         state.warning.contains("password"),
         "the warning must name the way out: {}",

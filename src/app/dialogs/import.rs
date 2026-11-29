@@ -4,6 +4,7 @@
 use cvsdesk::cvs::{Cmd, CommandRequest};
 use cvsdesk::prefs::Prefs;
 
+use super::connection::ConnectionForm;
 use super::repository;
 use super::{Dialog, DialogAction};
 use crate::app::{App, OutputKind};
@@ -14,8 +15,7 @@ pub(super) fn show(
     release: &mut String,
     message: &mut String,
     module: &mut String,
-    root: &mut String,
-    recent: &[String],
+    connection: &mut ConnectionForm,
     prefs: &Prefs,
 ) -> Option<DialogAction> {
     let mut open = true;
@@ -27,7 +27,7 @@ pub(super) fn show(
         .resizable(false)
         .default_width(560.0)
         .show(ctx, |ui| {
-            repository::show(ui, root, recent);
+            repository::show(ui, connection, None);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Repository (module):");
@@ -97,8 +97,18 @@ pub(super) fn show(
             );
             ui.separator();
             ui.horizontal(|ui| {
-                let ok = !same && !vendor.trim().is_empty() && !release.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Import")).clicked() {
+                let connection_ready = connection.root_if_ready().is_some();
+                let ok = !same
+                    && !vendor.trim().is_empty()
+                    && !release.trim().is_empty()
+                    && connection_ready;
+                let import = ui.add_enabled(ok, egui::Button::new("Import"));
+                let import = if connection_ready {
+                    import
+                } else {
+                    import.on_disabled_hover_text("Enter a repository connection")
+                };
+                if import.clicked() {
                     action = Some(DialogAction::Import);
                 }
                 if ui.button("Cancel").clicked() {
@@ -143,11 +153,12 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
         release,
         message,
         module,
-        root,
+        connection,
     } = d
     else {
         return;
     };
+    let root = connection.root();
     app.prefs.remember_root(&root);
     // Remember what was used, so the Import window can offer it again.
     Prefs::remember(&mut app.prefs.import_modules, &module);

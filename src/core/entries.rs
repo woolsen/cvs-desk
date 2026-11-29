@@ -580,6 +580,13 @@ impl ConnKind {
         ConnKind::Server,
     ];
 
+    /// The kinds the bundled client can open a connection with today.
+    pub const SUPPORTED: [ConnKind; 2] = [ConnKind::Pserver, ConnKind::Ext];
+
+    pub fn is_supported(self) -> bool {
+        matches!(self, ConnKind::Pserver | ConnKind::Ext)
+    }
+
     pub fn token(self) -> &'static str {
         match self {
             ConnKind::Pserver => "pserver",
@@ -997,6 +1004,14 @@ mod tests {
             recorded
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_pserver_and_ext_are_supported_kinds() {
+        assert!(ConnKind::Pserver.is_supported());
+        assert!(ConnKind::Ext.is_supported());
+        assert!(!ConnKind::Kserver.is_supported());
+        assert_eq!(ConnKind::SUPPORTED, [ConnKind::Pserver, ConnKind::Ext]);
     }
 
     #[test]

@@ -27,6 +27,10 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Changed
 
+- **File > Checkout…**, **Import…** and **Tools > Login…** take the connection as fields:
+  authentication, host, port, user name, password and repository path. Only `pserver` and
+  `ext` are offered, the two methods the bundled client supports; a raw CVSROOT stays under
+  **Advanced (CVSROOT)**. The Checkout window no longer shows the recent-root row.
 - **Edit** opens a file with the program Windows associates with its type, the way Explorer
   does; a file with no association asks which program to use.
 - Getting a file that is only on the server writes one placeholder `CVS/Entries` line and
@@ -34,6 +38,11 @@ All notable changes to CVS Desk are recorded here. The format follows
   the line with the server's revision and keyword mode. The `rlog -h` probe and the
   subtree scan that followed the fetch are gone, and one fetched file keeps the saved
   names.
+
+### Fixed
+
+- An `:ext:` root that names a user now passes `-l user` to `CVS_RSH`; previously the
+  shell used its own default account.
 
 ### Removed
 

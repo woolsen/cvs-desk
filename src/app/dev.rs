@@ -15,6 +15,8 @@ pub(crate) struct DevStartup {
     pub(crate) history: bool,
     /// Open the Preferences dialog.
     pub(crate) prefs: bool,
+    /// Open the Checkout dialog.
+    pub(crate) checkout: bool,
     /// Show the Tags window on a saved `cvs log -h` reply.
     pub(crate) tags: bool,
     /// Open the About window.

@@ -1,8 +1,9 @@
-//! Login: the CVSROOT the console will log into, and the password to save for it.
+//! Login: the connection the console will log into, and the password to save for it.
 
 use cvsdesk::cvs::{Cmd, CommandRequest};
 
 use super::connection;
+use super::connection::ConnectionForm;
 use super::repository;
 use super::{Dialog, DialogAction};
 use crate::app::{App, OutputKind};
@@ -10,46 +11,39 @@ use crate::app::{App, OutputKind};
 pub(super) fn show(
     ctx: &egui::Context,
     password: &mut String,
-    cvsroot: &mut String,
-    recent: &[String],
+    connection: &mut ConnectionForm,
     busy: bool,
 ) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
-    let pserver = connection::is_pserver(cvsroot);
-    let has_embedded = connection::split_root(cvsroot).1.is_some();
-    let ready = !busy
-        && pserver
-        && !cvsroot.trim().is_empty()
-        && (!password.trim().is_empty() || has_embedded);
     egui::Window::new("Login")
         .open(&mut open)
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(false)
-        .default_width(520.0)
+        .default_width(560.0)
         .show(ctx, |ui| {
-            ui.label("Log in to the CVS server with this CVSROOT:");
-            repository::show(ui, cvsroot, recent);
+            ui.label("Log in to the CVS server.");
+            repository::show(ui, connection, Some(password));
+            let pserver = connection.uses_password();
+            let has_embedded = connection.has_embedded_password();
+            let has_root = connection.root_if_ready().is_some();
+            let ready =
+                !busy && pserver && has_root && (!password.trim().is_empty() || has_embedded);
             ui.separator();
-            ui.label("Password:");
-            ui.add(
-                egui::TextEdit::singleline(password)
-                    .password(true)
-                    .hint_text("CVS password, or a password in the repository string")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.label(
-                egui::RichText::new(
-                    "The password is handed to cvs on its input, and saved by cvs in \
-                     .cvspass, not by this window.",
-                )
-                .small()
-                .weak(),
-            );
-            if !cvsroot.trim().is_empty() && !pserver {
+            if pserver {
                 ui.label(
-                    egui::RichText::new("Login is only for :pserver: roots.")
+                    egui::RichText::new(
+                        "The password is handed to cvs on its input, and saved by cvs in \
+                         .cvspass, not by this window.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
+            if !connection.is_empty() && !pserver {
+                ui.label(
+                    egui::RichText::new("Login is only for pserver connections.")
                         .small()
                         .weak(),
                 );
@@ -66,10 +60,10 @@ pub(super) fn show(
                 let button = ui.add_enabled(ready, egui::Button::new("Login"));
                 let button = if busy {
                     button.on_disabled_hover_text("cvs is already running")
-                } else if cvsroot.trim().is_empty() {
-                    button.on_disabled_hover_text("Enter the repository")
+                } else if !has_root {
+                    button.on_disabled_hover_text("Enter a repository connection")
                 } else if !pserver {
-                    button.on_disabled_hover_text("Login is only for :pserver: roots")
+                    button.on_disabled_hover_text("Login is only for pserver connections")
                 } else if password.trim().is_empty() && !has_embedded {
                     button.on_disabled_hover_text("Enter the password")
                 } else {
@@ -101,9 +95,14 @@ fn request(password: &str, root: &str) -> CommandRequest {
 }
 
 pub(super) fn apply(app: &mut App, d: Dialog) {
-    let Dialog::Login { password, root } = d else {
+    let Dialog::Login {
+        password,
+        connection,
+    } = d
+    else {
         return;
     };
+    let root = connection.root();
     app.prefs.remember_root(&root);
     app.start(request(&password, &root), OutputKind::Console);
 }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use cvsdesk::cvs::{Cmd, CommandRequest};
 
 use super::connection;
+use super::connection::ConnectionForm;
 use super::repository;
 use super::{Dialog, DialogAction};
 use crate::app::{App, LoginPurpose, OutputKind};
@@ -22,7 +23,7 @@ pub(crate) struct CheckoutDialog {
     /// The folder cvs writes the working copy into. Empty means the module's name
     /// under the folder the window shows.
     pub folder: String,
-    pub root: String,
+    pub connection: ConnectionForm,
     /// A pserver password for this checkout. It is not kept after the command starts.
     pub password: String,
     /// A problem to show inside the window.
@@ -52,13 +53,14 @@ pub(crate) struct RetryTarget {
 
 impl CheckoutDialog {
     pub(crate) fn new(tag: &str, readonly: bool, root: String) -> Self {
+        let (root, password) = connection::split_root(&root);
         Self {
             tag: tag.to_string(),
             readonly,
             module: String::new(),
             folder: String::new(),
-            root,
-            password: String::new(),
+            connection: ConnectionForm::from_root(&root),
+            password: password.unwrap_or_default(),
             warning: String::new(),
             confirmed: None,
             retry: None,
@@ -71,7 +73,7 @@ impl CheckoutDialog {
     /// A confirmation belongs to the folder and the request that showed it. Editing the
     /// root or module asks again, while a retry of the same request keeps its target.
     fn forget_confirmation_if_request_changed(&mut self, old_root: &str, old_module: &str) {
-        if self.root != old_root || self.module != old_module {
+        if self.connection.root() != old_root || self.module != old_module {
             self.confirmed = None;
         }
     }
@@ -91,7 +93,7 @@ impl CheckoutMemory {
     pub(crate) fn from_dialog(dialog: &CheckoutDialog) -> Self {
         let tag = dialog.tag.trim();
         Self {
-            root: dialog.root.clone(),
+            root: cvsdesk::entries::clean_root(&dialog.connection.root()),
             module: dialog.module.clone(),
             folder: dialog.folder.clone(),
             tag: if tag.eq_ignore_ascii_case("HEAD") {
@@ -105,7 +107,7 @@ impl CheckoutMemory {
 
     /// Fill a new window when it is for the same repository. The password is never kept.
     pub(crate) fn restore(&self, dialog: &mut CheckoutDialog) {
-        if dialog.root == self.root {
+        if cvsdesk::entries::clean_root(&dialog.connection.root()) == self.root {
             dialog.module = self.module.clone();
             dialog.folder = self.folder.clone();
             dialog.tag = self.tag.clone();
@@ -183,17 +185,16 @@ enum DestinationCheck {
 pub(super) fn show(
     ctx: &egui::Context,
     state: &mut CheckoutDialog,
-    recent: &[String],
     base: &Path,
     has_cvs: bool,
     busy: bool,
 ) -> Option<DialogAction> {
     let base = state.base.clone().unwrap_or_else(|| base.to_path_buf());
     let has_cvs = state.base_has_cvs.unwrap_or(has_cvs);
-    let old_root = state.root.clone();
+    let old_root = state.connection.root();
     let old_module = state.module.clone();
     let before = (
-        state.root.clone(),
+        state.connection.clone(),
         state.tag.clone(),
         state.module.clone(),
         state.folder.clone(),
@@ -207,43 +208,16 @@ pub(super) fn show(
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(false)
-        .default_width(600.0)
+        .default_width(640.0)
         .show(ctx, |ui| {
-            repository::show(ui, &mut state.root, recent);
-            if connection::is_pserver(&state.root) {
-                ui.horizontal(|ui| {
-                    ui.label("Password:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.password)
-                            .password(true)
-                            .hint_text("Leave empty to use .cvspass")
-                            .desired_width(280.0),
-                    );
-                });
-                ui.label(
-                    egui::RichText::new(
-                        "Used once to log in; cvs saves it in .cvspass, not in this window.",
-                    )
-                    .small()
-                    .weak(),
-                );
-                if connection::has_password(&state.root) {
-                    ui.label(
-                        egui::RichText::new(
-                            "The repository string contains a password; it is moved out of the \
-                             command line when the checkout starts.",
-                        )
-                        .small()
-                        .weak(),
-                    );
-                }
-            }
+            repository::show(ui, &mut state.connection, Some(&mut state.password));
             ui.separator();
             ui.label("Checkout a module into a folder.");
+            let connection_problem = connection_problem(state, has_cvs);
             ui.horizontal(|ui| {
                 ui.label("Module:");
                 ui.add(egui::TextEdit::singleline(&mut state.module).desired_width(220.0));
-                let can_list = !busy && (!state.root.trim().is_empty() || has_cvs);
+                let can_list = !busy && connection_problem.is_none();
                 let list = ui
                     .add_enabled(can_list, egui::Button::new("List modules"))
                     .on_hover_text(
@@ -251,8 +225,8 @@ pub(super) fn show(
                     );
                 let list = if busy {
                     list.on_disabled_hover_text("cvs is already running")
-                } else if state.root.trim().is_empty() && !has_cvs {
-                    list.on_disabled_hover_text("Enter a repository first")
+                } else if let Some(problem) = &connection_problem {
+                    list.on_disabled_hover_text(problem)
                 } else {
                     list
                 };
@@ -310,7 +284,7 @@ pub(super) fn show(
                         &target.dir,
                         state.retry.as_ref(),
                         state.confirmed.as_deref(),
-                        &state.root,
+                        &state.connection.root(),
                         &state.module,
                     ) {
                         DestinationCheck::RefuseWorkingCopy => {
@@ -351,8 +325,8 @@ pub(super) fn show(
                     Some("cvs is already running")
                 } else if module_leaf(&state.module).is_none() {
                     Some("Enter a module")
-                } else if state.root.trim().is_empty() && !has_cvs {
-                    Some("Enter a repository, or open a CVS working copy")
+                } else if let Some(problem) = &connection_problem {
+                    Some(problem.as_str())
                 } else {
                     checkout_target(&base, &state.module, &state.folder)
                         .err()
@@ -381,7 +355,7 @@ pub(super) fn show(
         action = Some(DialogAction::Close);
     }
     let after = (
-        state.root.clone(),
+        state.connection.clone(),
         state.tag.clone(),
         state.module.clone(),
         state.folder.clone(),
@@ -546,19 +520,35 @@ fn is_empty_dir(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The root to run with: the typed one, or the current working copy's when the field is
-/// empty. An explicit root keeps a checkout into another folder on the same repository.
-fn effective_root(app: &App, state: &CheckoutDialog) -> String {
-    let typed = state.root.trim();
-    if !typed.is_empty() {
-        return typed.to_string();
+/// What the connection still needs, or why the window cannot run it. An empty form may
+/// use the working copy on screen, which is what Checkout and Import opened with.
+fn connection_problem(state: &CheckoutDialog, has_cvs: bool) -> Option<String> {
+    if !state.connection.is_empty() {
+        return state.connection.problem();
     }
-    state
+    let pinned = state
+        .base_root
+        .as_deref()
+        .is_some_and(|root| !root.trim().is_empty());
+    if has_cvs || pinned {
+        None
+    } else {
+        Some("Enter a repository, or open a CVS working copy.".to_string())
+    }
+}
+
+/// The root to run with: the fields, or the working copy's own when the form is empty. An
+/// explicit connection keeps a checkout into another folder on the same repository.
+fn effective_root(app: &App, state: &CheckoutDialog) -> Option<String> {
+    if !state.connection.is_empty() {
+        return state.connection.root_if_ready();
+    }
+    let fallback = state
         .base_root
         .clone()
-        .unwrap_or_else(|| cvsdesk::entries::clean_root(&app.root))
-        .trim()
-        .to_string()
+        .unwrap_or_else(|| cvsdesk::entries::clean_root(&app.root));
+    let fallback = fallback.trim().to_string();
+    (!fallback.is_empty()).then_some(fallback)
 }
 
 /// Validate the fields, then start a login (when a password was given) or the checkout.
@@ -578,15 +568,26 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         state.warning = "cvs is already running; wait for it to finish.".into();
         return Some(Dialog::Checkout(Box::new(state)));
     }
-    let root_text = effective_root(app, &state);
-    if root_text.trim().is_empty() {
-        state.warning = if base_has_cvs {
-            "This working copy has no CVS/Root. Enter a repository.".into()
-        } else {
-            "Enter a repository, or open a CVS working copy.".into()
-        };
-        return Some(Dialog::Checkout(Box::new(state)));
-    }
+    let root_text = match effective_root(app, &state) {
+        Some(root) => root,
+        None => {
+            state.warning =
+                if state.connection.is_empty() && base_has_cvs && base_root.trim().is_empty() {
+                    "This working copy has no CVS/Root. Enter a repository connection.".into()
+                } else {
+                    state.connection.problem().unwrap_or_else(|| {
+                        "Enter a repository, or open a CVS working copy.".to_string()
+                    })
+                };
+            return Some(Dialog::Checkout(Box::new(state)));
+        }
+    };
+    let (root, embedded) = connection::password_for(&root_text, &state.password);
+    let password = if connection::is_pserver(&root) {
+        embedded
+    } else {
+        None
+    };
     let target = match checkout_target(&base, &state.module, &state.folder) {
         Ok(target) => target,
         Err(error) => {
@@ -598,7 +599,7 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         &target.dir,
         state.retry.as_ref(),
         state.confirmed.as_deref(),
-        &state.root,
+        &root,
         &state.module,
     ) {
         DestinationCheck::RefuseFile => {
@@ -656,13 +657,7 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         state.warning = format!("Could not create {}: {error}", target.run_dir.display());
         return Some(Dialog::Checkout(Box::new(state)));
     }
-    let (root, embedded) = connection::password_for(&root_text, &state.password);
-    let password = if connection::is_pserver(&root) {
-        embedded
-    } else {
-        None
-    };
-    state.root = root.clone();
+    state.connection.set_root(&root);
     state.password.clear();
     state.base = Some(base.clone());
     state.base_has_cvs = Some(base_has_cvs);
@@ -703,7 +698,7 @@ pub(crate) fn start_pending(
         pending.dialog.readonly,
         &pending.dialog.module,
         &pending.target.name,
-        &pending.dialog.root,
+        &pending.dialog.connection.root(),
     );
     if app.start_in(pending.target.run_dir.clone(), req, OutputKind::Console) {
         app.checkout_waiting = Some(pending.target.dir.clone());
@@ -722,7 +717,7 @@ fn begin_login(
     pending: PendingCheckout,
     password: String,
 ) -> Option<PendingCheckout> {
-    let root = pending.dialog.root.clone();
+    let root = pending.dialog.connection.root();
     if start_login(app, root, password, LoginPurpose::Checkout) {
         app.pending_checkout = Some(pending);
         None
@@ -753,7 +748,7 @@ pub(crate) fn reopen(app: &mut App, pending: PendingCheckout, warning: String) {
     dialog.confirmed = Some(pending.target.dir.clone());
     dialog.retry = Some(RetryTarget {
         path: pending.target.dir.clone(),
-        root: dialog.root.clone(),
+        root: dialog.connection.root(),
         module: dialog.module.clone(),
     });
     app.dialog = Some(Dialog::Checkout(Box::new(dialog)));
@@ -779,19 +774,16 @@ pub(super) fn list_modules(app: &mut App) {
     let Some(Dialog::Checkout(state)) = app.dialog.as_ref() else {
         return;
     };
-    let root_text = effective_root(app, state);
     let base_has_cvs = state.base_has_cvs.unwrap_or(app.has_cvs);
-    if root_text.trim().is_empty() {
-        warn_dialog(
-            app,
-            if base_has_cvs {
-                "This working copy has no CVS/Root. Enter a repository."
-            } else {
-                "Enter a repository, or open a CVS working copy."
-            },
-        );
-        return;
-    }
+    let root_text = match effective_root(app, state) {
+        Some(root) => root,
+        None => {
+            let warning = connection_problem(state, base_has_cvs)
+                .unwrap_or_else(|| "Enter a repository, or open a CVS working copy.".to_string());
+            warn_dialog(app, warning);
+            return;
+        }
+    };
     let (root, password) = connection::password_for(&root_text, &state.password);
     let password = if connection::is_pserver(&root) {
         password
@@ -799,7 +791,7 @@ pub(super) fn list_modules(app: &mut App) {
         None
     };
     if let Some(Dialog::Checkout(state)) = app.dialog.as_mut() {
-        state.root = root.clone();
+        state.connection.set_root(&root);
         state.password.clear();
         state.warning.clear();
     }
@@ -862,6 +854,59 @@ mod tests {
             req.tag.is_empty(),
             "HEAD is the default and is not sent as a sticky tag"
         );
+    }
+
+    #[test]
+    fn a_password_in_the_opening_root_moves_to_the_password_field() {
+        let state = CheckoutDialog::new("", false, ":pserver:ann:secret@host:/repo".into());
+        assert_eq!(state.password, "secret");
+        assert_eq!(state.connection.root(), ":pserver:ann@host:/repo");
+    }
+
+    #[test]
+    fn a_structured_connection_names_the_checkout_root() {
+        let base = temp_dir("checkout-fields");
+        let mut state = CheckoutDialog::new("", false, String::new());
+        state.module = MODULE.into();
+        state.connection.host = "host".into();
+        state.connection.user = "ann".into();
+        state.connection.path = "/repo".into();
+        let pending = pending_for_test(state, &base);
+        assert_eq!(pending.dialog.connection.root(), ROOT);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn an_incomplete_connection_stays_open_without_running_cvs() {
+        let mut app = crate::app::tests::app_with_rows(Vec::new());
+        app.has_cvs = false;
+        app.root.clear();
+        let mut state = CheckoutDialog::new("", false, String::new());
+        state.module = MODULE.into();
+        state.connection.host = "host".into();
+        let returned = apply(&mut app, Dialog::Checkout(Box::new(state)));
+        let Some(Dialog::Checkout(state)) = returned else {
+            panic!("the window must stay open");
+        };
+        assert!(
+            state.warning.contains("repository path"),
+            "{}",
+            state.warning
+        );
+        assert!(
+            !app.runner.running,
+            "nothing may start before the path is named"
+        );
+    }
+
+    #[test]
+    fn a_checkout_memory_never_keeps_a_password_from_the_root() {
+        let mut state = CheckoutDialog::new("", false, ROOT.into());
+        state.module = MODULE.into();
+        state.connection.raw = ":pserver:ann:secret@host:/repo".into();
+        state.connection.raw_mode = true;
+        let memory = CheckoutMemory::from_dialog(&state);
+        assert_eq!(memory.root, ROOT);
     }
 
     #[test]
@@ -1156,7 +1201,7 @@ mod tests {
             module: MODULE.into(),
         });
 
-        let root = state.root.clone();
+        let root = state.connection.root();
         state.forget_confirmation_if_request_changed(&root, MODULE);
         assert!(state.confirmed.is_some(), "an unchanged request keeps it");
 
@@ -1171,10 +1216,13 @@ mod tests {
         app.has_cvs = true;
         app.root = ROOT.into();
         let mut state = CheckoutDialog::new("", false, String::new());
-        assert_eq!(effective_root(&app, &state), ROOT);
+        assert_eq!(effective_root(&app, &state).as_deref(), Some(ROOT));
 
-        state.root = ":pserver:bob@host:/repo".into();
-        assert_eq!(effective_root(&app, &state), ":pserver:bob@host:/repo");
+        state.connection = ConnectionForm::from_root(":pserver:bob@host:/repo");
+        assert_eq!(
+            effective_root(&app, &state).as_deref(),
+            Some(":pserver:bob@host:/repo")
+        );
     }
 
     #[test]
@@ -1185,8 +1233,8 @@ mod tests {
         let mut state = CheckoutDialog::new("", false, String::new());
         state.base_root = Some(":pserver:base@host:/repo".into());
         assert_eq!(
-            effective_root(&app, &state),
-            ":pserver:base@host:/repo",
+            effective_root(&app, &state).as_deref(),
+            Some(":pserver:base@host:/repo"),
             "a retry after navigation still uses the working copy it came from"
         );
     }

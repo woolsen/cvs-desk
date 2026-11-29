@@ -9,6 +9,7 @@ pub(crate) mod checkout;
 mod command_line;
 mod commit;
 mod connection;
+pub(crate) use connection::ConnectionForm;
 pub(super) mod history;
 mod import;
 mod login;
@@ -24,7 +25,7 @@ pub(super) enum Dialog {
         release: String,
         message: String,
         module: String,
-        root: String,
+        connection: ConnectionForm,
     },
     Tags(Box<tags::TagsState>),
     Commit {
@@ -33,7 +34,7 @@ pub(super) enum Dialog {
     },
     Login {
         password: String,
-        root: String,
+        connection: ConnectionForm,
     },
     Preferences {
         tab: usize,
@@ -75,7 +76,6 @@ impl App {
     pub(super) fn ui_dialogs(&mut self, ctx: &egui::Context) {
         let sel_names = self.selected_local_names();
         let cvsroot = self.root.clone();
-        let recent_roots = self.prefs.recent_roots.clone();
         let history_globals = self.prefs.globals();
         // A check photographs the main window without taking focus, so dialogs opened by
         // one must not raise themselves over whatever the user is doing.
@@ -89,29 +89,29 @@ impl App {
             };
             match d {
                 Dialog::Checkout(state) => {
-                    checkout::show(ctx, state.as_mut(), &recent_roots, &base, has_cvs, busy)
+                    checkout::show(ctx, state.as_mut(), &base, has_cvs, busy)
                 }
                 Dialog::Import {
                     vendor,
                     release,
                     message,
                     module,
-                    root,
+                    connection,
                 } => import::show(
                     ctx,
                     vendor,
                     release,
                     message,
                     module,
-                    root,
-                    &recent_roots,
+                    connection,
                     &self.prefs,
                 ),
                 Dialog::Tags(state) => tags::show(ctx, state, busy, has_cvs),
                 Dialog::Commit { text, force } => commit::show(ctx, text, force, &sel_names),
-                Dialog::Login { password, root } => {
-                    login::show(ctx, password, root, &recent_roots, busy)
-                }
+                Dialog::Login {
+                    password,
+                    connection,
+                } => login::show(ctx, password, connection, busy),
                 Dialog::Preferences { tab, draft } => preferences::show(ctx, tab, draft),
                 Dialog::CommandLine { text } => command_line::show(ctx, text, &cvsroot),
                 Dialog::History(state) => {

@@ -511,6 +511,21 @@ impl App {
             });
         }
         #[cfg(debug_assertions)]
+        if dev.checkout {
+            let root = app.default_connection();
+            let root = if root.trim().is_empty() {
+                ":pserver:ann@cvs.example.com:/var/lib/cvs".to_string()
+            } else {
+                root
+            };
+            let mut dialog =
+                crate::app::dialogs::checkout::CheckoutDialog::new("", app.prefs.checkout_ro, root);
+            if let Some(last) = &app.last_checkout {
+                last.restore(&mut dialog);
+            }
+            app.dialog = Some(Dialog::Checkout(Box::new(dialog)));
+        }
+        #[cfg(debug_assertions)]
         if dev.tags {
             let log: Vec<String> = demo::SAMPLE_TAGS_LOG
                 .lines()
