@@ -49,8 +49,6 @@ static GPU_ERRORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 enum OutputKind {
     Console,
     State,
-    Log,
-    Diff,
     Status,
     Annotate,
     History,
@@ -72,8 +70,6 @@ impl OutputKind {
         match self {
             OutputKind::Console => "Console",
             OutputKind::State => "File states",
-            OutputKind::Log => "Log",
-            OutputKind::Diff => "Diff",
             OutputKind::Status => "Status",
             OutputKind::Annotate => "Annotate",
             OutputKind::History => "Repository History",

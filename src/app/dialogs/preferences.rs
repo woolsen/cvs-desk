@@ -81,15 +81,6 @@ pub(super) fn show(
                         );
                     }
                     _ => {
-                        ui.checkbox(&mut draft.unified, "Diff in unified format");
-                        ui.checkbox(&mut draft.ignore_case, "Diff ignores case");
-                        ui.checkbox(&mut draft.no_whitespace, "Diff ignores white space");
-                        ui.checkbox(&mut draft.no_blank_lines, "Diff ignores blank lines");
-                        ui.horizontal(|ui| {
-                            ui.label("Extra diff options:");
-                            ui.text_edit_singleline(&mut draft.diff_options);
-                        });
-                        ui.separator();
                         ui.label("Commit message template:");
                         ui.add(
                             egui::TextEdit::multiline(&mut draft.log_template)

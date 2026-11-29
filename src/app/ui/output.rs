@@ -31,8 +31,6 @@ impl App {
                         for k in [
                             OutputKind::Console,
                             OutputKind::State,
-                            OutputKind::Log,
-                            OutputKind::Diff,
                             OutputKind::Status,
                             OutputKind::Annotate,
                             OutputKind::History,
@@ -583,10 +581,10 @@ mod tests {
         app.output = crate::app::OutputKind::Status;
         assert_eq!(app.output_text(), "the status reply");
 
-        app.output = crate::app::OutputKind::Log;
+        app.output = crate::app::OutputKind::History;
         assert!(
             app.output_text().starts_with("No output yet"),
-            "the Log pane showed the Status reply: {:?}",
+            "the History pane showed the Status reply: {:?}",
             app.output_text()
         );
     }
@@ -603,10 +601,10 @@ mod tests {
 
         app.output = crate::app::OutputKind::Status;
         assert_eq!(app.output_text(), "the status reply");
-        app.output = crate::app::OutputKind::Log;
+        app.output = crate::app::OutputKind::History;
         assert!(
             app.output_text().starts_with("No output yet"),
-            "the Log pane showed the Status reply: {:?}",
+            "the History pane showed the Status reply: {:?}",
             app.output_text()
         );
     }
@@ -614,9 +612,11 @@ mod tests {
     #[test]
     fn a_background_reply_leaves_the_pane_alone() {
         let mut app = app_with_rows(Vec::new());
-        app.pane_output
-            .insert(crate::app::OutputKind::Log, vec!["the old log".into()]);
-        app.output = crate::app::OutputKind::Log;
+        app.pane_output.insert(
+            crate::app::OutputKind::History,
+            vec!["the old history".into()],
+        );
+        app.output = crate::app::OutputKind::History;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rx = Some(rx);
         app.tag_waiting = Some(crate::app::TagWait::Query);
@@ -624,7 +624,7 @@ mod tests {
         tx.send(cvsdesk::cvs::Msg::Done(0)).unwrap();
         app.poll();
 
-        assert_eq!(app.output_text(), "the old log");
+        assert_eq!(app.output_text(), "the old history");
         assert_eq!(app.captured, vec!["the tag list"]);
     }
 
@@ -632,9 +632,9 @@ mod tests {
     fn the_clear_row_belongs_to_the_console_only() {
         let ctx = egui::Context::default();
         let mut app = app_with_rows(Vec::new());
-        app.output = crate::app::OutputKind::Log;
+        app.output = crate::app::OutputKind::History;
         app.pane_output.insert(
-            crate::app::OutputKind::Log,
+            crate::app::OutputKind::History,
             vec!["first line".into(), "second line".into()],
         );
 
@@ -646,12 +646,33 @@ mod tests {
             .collect();
         assert!(
             !labels.iter().any(|label| label == "Clear console"),
-            "the log pane has no console to clear: {labels:?}"
+            "the history pane has no console to clear: {labels:?}"
         );
         assert!(
             labels.iter().any(|label| label == "Copy all"),
-            "the log text can still be copied: {labels:?}"
+            "the history text can still be copied: {labels:?}"
         );
+    }
+
+    #[test]
+    fn the_pane_tabs_are_the_six_that_still_receive_output() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_rows(Vec::new());
+        let frame = run_pane(&ctx, &mut app, Vec::new());
+
+        for label in [
+            "Console",
+            "File states",
+            "Status",
+            "Annotate",
+            "Repository History",
+            "Editors & Watchers",
+        ] {
+            assert!(has_text(&frame, label), "the tab bar is missing {label}");
+        }
+        for gone in ["Log", "Diff"] {
+            assert!(!has_text(&frame, gone), "the tab bar still shows {gone}");
+        }
     }
 
     #[test]

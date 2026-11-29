@@ -8,7 +8,6 @@ mod about;
 pub(crate) mod checkout;
 mod command_line;
 mod commit;
-mod compare;
 mod connection;
 pub(super) mod history;
 mod import;
@@ -37,9 +36,6 @@ pub(super) enum Dialog {
         password: String,
         root: String,
     },
-    Compare {
-        revision: String,
-    },
     Preferences {
         tab: usize,
         draft: Box<Prefs>,
@@ -66,7 +62,6 @@ pub(super) enum DialogAction {
     TagsRetry,
     Commit,
     Login,
-    Compare,
     SavePrefs,
     RunLine,
     HistoryRefresh,
@@ -119,7 +114,6 @@ impl App {
                 Dialog::Login { password, root } => {
                     login::show(ctx, password, root, &recent_roots, busy)
                 }
-                Dialog::Compare { revision } => compare::show(ctx, revision),
                 Dialog::Preferences { tab, draft } => preferences::show(ctx, tab, draft),
                 Dialog::CommandLine { text } => command_line::show(ctx, text, &cvsroot),
                 Dialog::History(state) => {
@@ -220,7 +214,6 @@ impl App {
             DialogAction::Import => import::apply(self, d),
             DialogAction::Commit => commit::apply(self, d),
             DialogAction::Login => login::apply(self, d),
-            DialogAction::Compare => compare::apply(self, d),
             DialogAction::SavePrefs => preferences::apply(self, d),
             DialogAction::RunLine => command_line::apply(self, d),
             DialogAction::Close

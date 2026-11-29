@@ -114,13 +114,6 @@ pub struct Prefs {
     pub checkout_ro: bool,
     pub z_level: i32,
 
-    // Diff defaults
-    pub unified: bool,
-    pub ignore_case: bool,
-    pub no_whitespace: bool,
-    pub no_blank_lines: bool,
-    pub diff_options: String,
-
     // Commit
     pub log_template: String,
     /// Write debug-level detail into the diagnostics log. Read once at startup, so a
@@ -159,12 +152,6 @@ impl Default for Prefs {
             prune: false,
             checkout_ro: false,
             z_level: 9,
-
-            unified: true,
-            ignore_case: false,
-            no_whitespace: false,
-            no_blank_lines: false,
-            diff_options: String::new(),
 
             log_template: String::new(),
             log_debug: false,
@@ -232,11 +219,6 @@ impl Prefs {
         table.insert("P_ProxyHost".into(), text(&self.proxy_host));
         table.insert("P_ProxyPort".into(), text(&self.proxy_port));
         table.insert("P_Editor".into(), text(&self.viewer));
-        table.insert("P_UnifiedDiff".into(), Value::Boolean(self.unified));
-        table.insert("P_IgnoreCase".into(), Value::Boolean(self.ignore_case));
-        table.insert("P_NoWhiteSpace".into(), Value::Boolean(self.no_whitespace));
-        table.insert("P_NoBlankLines".into(), Value::Boolean(self.no_blank_lines));
-        table.insert("P_DiffOptions".into(), text(&self.diff_options));
         table.insert("P_QuietOption".into(), Value::Boolean(self.quiet));
         table.insert("P_PruneOption".into(), Value::Boolean(self.prune));
         table.insert("P_Z9Option".into(), Value::Boolean(self.z9));
@@ -416,11 +398,6 @@ impl Prefs {
                 "P_ProxyHost" => set_text(&mut p.proxy_host, value),
                 "P_ProxyPort" => set_text(&mut p.proxy_port, value),
                 "P_Editor" => set_text(&mut p.viewer, value),
-                "P_UnifiedDiff" => set_flag(&mut p.unified, value),
-                "P_IgnoreCase" => set_flag(&mut p.ignore_case, value),
-                "P_NoWhiteSpace" => set_flag(&mut p.no_whitespace, value),
-                "P_NoBlankLines" => set_flag(&mut p.no_blank_lines, value),
-                "P_DiffOptions" => set_text(&mut p.diff_options, value),
                 "P_QuietOption" => set_flag(&mut p.quiet, value),
                 "P_PruneOption" => set_flag(&mut p.prune, value),
                 "P_Z9Option" => set_flag(&mut p.z9, value),
@@ -517,11 +494,6 @@ impl Prefs {
                 "P_ProxyHost" => p.proxy_host = value.to_string(),
                 "P_ProxyPort" => p.proxy_port = value.to_string(),
                 "P_Editor" => p.viewer = value.to_string(),
-                "P_UnifiedDiff" => p.unified = flag,
-                "P_IgnoreCase" => p.ignore_case = flag,
-                "P_NoWhiteSpace" => p.no_whitespace = flag,
-                "P_NoBlankLines" => p.no_blank_lines = flag,
-                "P_DiffOptions" => p.diff_options = value.to_string(),
                 "P_QuietOption" => p.quiet = flag,
                 "P_PruneOption" => p.prune = flag,
                 "P_Z9Option" => p.z9 = flag,
@@ -582,26 +554,6 @@ impl Prefs {
         }
         if self.z9 {
             v.push(format!("-z{}", self.z_level));
-        }
-        v
-    }
-
-    pub fn diff_flags(&self) -> Vec<String> {
-        let mut v = Vec::new();
-        if self.unified {
-            v.push("-u".into());
-        }
-        if self.ignore_case {
-            v.push("-i".into());
-        }
-        if self.no_whitespace {
-            v.push("-w".into());
-        }
-        if self.no_blank_lines {
-            v.push("-B".into());
-        }
-        for opt in self.diff_options.split_whitespace() {
-            v.push(opt.to_string());
         }
         v
     }

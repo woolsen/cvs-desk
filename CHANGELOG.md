@@ -26,6 +26,13 @@ All notable changes to CVS Desk are recorded here. The format follows
   subtree scan that followed the fetch are gone, and one fetched file keeps the saved
   names.
 
+### Removed
+
+- The bottom pane's Log and Diff tabs. File History and the diff window keep single-file
+  history and comparison; multi-file and folder diffs are gone.
+- **Query > Compare with…** and the diff defaults in Preferences, which only existed to
+  feed the Diff tab.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added

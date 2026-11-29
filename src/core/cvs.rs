@@ -19,7 +19,6 @@ pub enum Cmd {
     AddBinary,
     AddUnicode,
     Remove,
-    Diff,
     Log,
     Status,
     Annotate,
@@ -55,7 +54,6 @@ impl Cmd {
             Cmd::Commit => "commit",
             Cmd::Add | Cmd::AddBinary | Cmd::AddUnicode => "add",
             Cmd::Remove => "remove",
-            Cmd::Diff => "diff",
             Cmd::Log => "log",
             Cmd::Status => "status",
             Cmd::Annotate => "annotate",
@@ -118,7 +116,6 @@ impl Cmd {
             Cmd::AddBinary => "Add Binary",
             Cmd::AddUnicode => "Add Unicode",
             Cmd::Remove => "Remove",
-            Cmd::Diff => "Diff",
             Cmd::Log => "Log",
             Cmd::Status => "Status",
             Cmd::Annotate => "Annotate",
@@ -263,9 +260,6 @@ impl CommandRequest {
                 if !self.revisions.trim().is_empty() {
                     args.push(format!("-r{}", self.revisions.trim()));
                 }
-            }
-            Cmd::Diff => {
-                // Switches come from the Preferences diff options (P_UnifiedDiff etc).
             }
             Cmd::WatchOn => args.push("on".into()),
             Cmd::WatchOff => args.push("off".into()),
@@ -512,7 +506,6 @@ mod tests {
             Cmd::Tag,
             Cmd::Rtag,
             Cmd::Status,
-            Cmd::Diff,
         ] {
             assert!(!cmd.changes_server_names(), "{cmd:?}");
         }

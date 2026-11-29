@@ -249,26 +249,6 @@ impl App {
                             self.cvs_command(Cmd::QueryUpdate);
                             ui.close();
                         }
-                        ui.menu_button("Compare with…", |ui| {
-                            if ui.button("Working Copy").clicked() {
-                                self.diff_working_copy();
-                                ui.close();
-                            }
-                            if ui.button("Revision or Tag…").clicked() {
-                                self.open_dialog(Dialog::Compare {
-                                    revision: String::new(),
-                                });
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Diff Options…").clicked() {
-                                self.open_dialog(Dialog::Preferences {
-                                    tab: 3,
-                                    draft: Box::new(self.prefs.clone()),
-                                });
-                                ui.close();
-                            }
-                        });
                         if ui
                             .add_enabled(history_ready, egui::Button::new("File History…"))
                             .on_hover_text("Select one local file to see its history")

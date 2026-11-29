@@ -610,7 +610,6 @@ fn only_commands_that_write_the_working_copy_ask_for_a_read() {
     }
     for cmd in [
         Cmd::QueryUpdate,
-        Cmd::Diff,
         Cmd::Log,
         Cmd::Status,
         Cmd::Annotate,
@@ -2230,21 +2229,6 @@ fn a_failed_tag_write_keeps_its_error_and_does_not_read_the_tags_again() {
         !app.runner.lines.iter().any(|line| line.contains("log -h")),
         "a failed write has nothing to refresh: {:?}",
         app.runner.lines
-    );
-}
-
-#[test]
-fn comparing_with_a_revision_sends_it_before_the_files() {
-    let req = super::actions::compare_request(
-        vec!["a.txt".to_string()],
-        vec!["-u".to_string()],
-        "REL_1_0",
-    );
-
-    assert_eq!(
-        req.to_args("", &[]),
-        vec!["diff", "-u", "-r", "REL_1_0", "a.txt"],
-        "the revision is a diff switch, so it comes before the names"
     );
 }
 
