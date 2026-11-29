@@ -1,9 +1,10 @@
 //! The File History window: one file's revisions, tags and diffs.
 //!
-//! The left side is the revision list with its branch gutter, the right side is the
-//! selected revision. The diff opens as a floating window from the details' Diff button,
-//! or by itself from the file list's Diff entry, and selecting a row reloads it through
-//! a separate preview worker, so the main cvs command slot stays free.
+//! The revision list with its branch gutter fills the top of the window; the selected
+//! revision's details sit in a draggable panel below it. The diff opens as a floating
+//! window from the details' Diff button, or by itself from the file list's Diff entry,
+//! and selecting a row reloads it through a separate preview worker, so the main cvs
+//! command slot stays free.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -668,21 +669,7 @@ pub(super) fn show(
         history_viewport(state, raise),
         |ui, _class| {
             egui::Panel::top("file_history_toolbar").show(ui, |ui| toolbar(ui, state, &mut action));
-
-            let visible = state.visible_indices();
-            state.ensure_visible(&visible);
-
-            // Panels keep the status visible whatever the window size is, and let the
-            // user drag the split between the revision list and the details. The diff
-            // has its own window, opened from the details' Diff button.
-            egui::Panel::bottom("file_history_status").show(ui, |ui| status(ui, state));
-            egui::Panel::right("file_history_details")
-                .resizable(true)
-                .default_size(320.0)
-                .min_size(240.0)
-                .show(ui, |ui| details(ui, state));
-            egui::CentralPanel::default()
-                .show(ui, |ui| list(ui, state, &visible, ui.available_height()));
+            body(ui, state);
 
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 open = false;
@@ -712,6 +699,21 @@ pub(super) fn show(
         action = Some(DialogAction::Close);
     }
     action
+}
+
+/// The revision list and the details under the toolbar. The details are a bottom panel
+/// so the list keeps the whole window width; the split between them can be dragged. The
+/// diff has its own window, opened from the details' Diff button.
+fn body(ui: &mut egui::Ui, state: &mut HistoryState) {
+    let visible = state.visible_indices();
+    state.ensure_visible(&visible);
+
+    egui::Panel::bottom("file_history_details")
+        .resizable(true)
+        .default_size(260.0)
+        .min_size(160.0)
+        .show(ui, |ui| details(ui, state));
+    egui::CentralPanel::default().show(ui, |ui| list(ui, state, &visible, ui.available_height()));
 }
 
 /// Draw only the diff window, with no File History list beside it. The reply to the
@@ -1264,7 +1266,16 @@ fn draw_lanes(
     );
 }
 
+/// The draggable panel can be shorter than the details, especially with the tag list
+/// expanded, so the whole body scrolls to keep the Diff and Compare buttons reachable.
 fn details(ui: &mut egui::Ui, state: &mut HistoryState) {
+    egui::ScrollArea::vertical()
+        .id_salt("file_history_details_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| details_body(ui, state));
+}
+
+fn details_body(ui: &mut egui::Ui, state: &mut HistoryState) {
     let Some(index) = state.selected else {
         ui.label("Select a revision.");
         return;
@@ -1562,39 +1573,6 @@ fn version_label(history: &History, node: &graph::RevNode) -> String {
     }
 }
 
-fn status(ui: &mut egui::Ui, state: &HistoryState) {
-    ui.horizontal(|ui| {
-        let revision = if state.working.is_empty() {
-            "unknown".to_string()
-        } else {
-            state.working.clone()
-        };
-        ui.label(
-            egui::RichText::new(format!(
-                "Local file: {} · {}",
-                revision,
-                state.working_state.label()
-            ))
-            .small()
-            .color(MUTED),
-        );
-        if state.working == "0"
-            || (!state.working.is_empty()
-                && !state
-                    .history
-                    .revisions
-                    .iter()
-                    .any(|node| node.revision == state.working))
-        {
-            ui.label(
-                egui::RichText::new("working revision is not in the log")
-                    .small()
-                    .color(WORKING),
-            );
-        }
-    });
-}
-
 fn short_date(date: &str) -> &str {
     date.get(5..).unwrap_or(date)
 }
@@ -1668,9 +1646,20 @@ mod tests {
     }
 
     fn shape_texts(output: &egui::FullOutput) -> Vec<String> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        painted_texts(output)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    /// Every text in the pass and the rectangle it covers, for layout assertions.
+    fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
-                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Text(text) => out.push((
+                    text.galley.text().to_string(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
                 egui::Shape::Vec(inner) => {
                     for shape in inner {
                         walk(shape, out);
@@ -1684,6 +1673,19 @@ mod tests {
             walk(&clipped.shape, &mut texts);
         }
         texts
+    }
+
+    /// The window body without its toolbar, laid out at the window's default size.
+    fn body_texts(state: &mut HistoryState) -> Vec<(String, egui::Rect)> {
+        let ctx = egui::Context::default();
+        crate::app::ui::fonts::install(&ctx);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(920.0, 650.0),
+        ));
+        let output = crate::app::ui::test_run(&ctx, input, |ui| body(ui, state));
+        painted_texts(&output)
     }
 
     /// The diff window's texts and painted rectangles, for layout assertions.
@@ -1731,7 +1733,7 @@ mod tests {
             .iter()
             .find(|(text, _)| text == needle)
             .map(|(_, rect)| *rect)
-            .unwrap_or_else(|| panic!("the diff window did not draw {needle:?}"))
+            .unwrap_or_else(|| panic!("the window did not draw {needle:?}"))
     }
 
     /// The smallest painted box around a text: the button or combo it sits in.
@@ -1833,6 +1835,41 @@ mod tests {
         assert!(
             texts.iter().any(|text| text == "Diff…"),
             "one revision still opens the plain diff: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_details_sit_below_the_revision_list() {
+        let mut state = sample();
+        let texts = body_texts(&mut state);
+        let list_header = text_rect(&texts, "Message");
+        let date_header = text_rect(&texts, "Date");
+        let details_heading = text_rect(&texts, "Revision 1.4");
+
+        assert!(
+            details_heading.top() > list_header.bottom(),
+            "the details must sit under the list: {details_heading:?} {list_header:?}"
+        );
+        assert!(
+            details_heading.left() < 100.0,
+            "the details must start at the window's left edge, not in a side panel: {details_heading:?}"
+        );
+        assert!(
+            date_header.right() > 800.0,
+            "the list must use the full window width: {date_header:?}"
+        );
+    }
+
+    #[test]
+    fn the_history_window_has_no_status_line() {
+        let mut state = sample();
+        let texts = body_texts(&mut state);
+
+        assert!(
+            !texts
+                .iter()
+                .any(|(text, _)| text.starts_with("Local file:")),
+            "the bottom status line is gone: {texts:?}"
         );
     }
 
