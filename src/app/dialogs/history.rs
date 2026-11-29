@@ -42,6 +42,19 @@ const LANE_GAP: f32 = 15.0;
 /// the hard edge off a 1 px line without eating the 15 px run between the lanes.
 const FORK_RADIUS: f32 = 4.0;
 const REV_W: f32 = 62.0;
+/// The widest a revision cell may grow. A revision number plus all three status
+/// badges stays under this in any ordinary log; the cap only cuts pathological
+/// revision numbers, so the message keeps its room.
+const REV_COL_MAX: f32 = 150.0;
+/// The tag column keeps at least this much room, and no more than this.
+const TAG_COL_MIN: f32 = 80.0;
+const TAG_COL_MAX: f32 = 170.0;
+/// The gap between the revision, tag and message columns.
+const COL_GAP: f32 = 12.0;
+/// The gap from a revision number to its first status badge.
+const REV_BADGE_GAP: f32 = 6.0;
+/// The gap between two badges inside one cell.
+const BADGE_GAP: f32 = 5.0;
 const DATE_W: f32 = 48.0;
 /// How wide an author name may grow before it is cut with an ellipsis. Long enough
 /// for ordinary CVS user names, short enough to leave the message its room.
@@ -114,6 +127,109 @@ pub(crate) struct HistoryState {
 /// first and the first one is the tag created most recently.
 fn shown_tag(tags: &[String]) -> Option<(&str, usize)> {
     tags.first().map(|tag| (tag.as_str(), tags.len() - 1))
+}
+
+/// The widest revision cell, capped at [`REV_COL_MAX`]: the revision number plus
+/// whichever of `working`, `latest` and `dead` sit on it.
+fn revision_column_width(
+    painter: &egui::Painter,
+    revisions: &[graph::RevNode],
+    working_index: Option<usize>,
+    latest: Option<usize>,
+    mono: &egui::FontId,
+    small: &egui::FontId,
+) -> f32 {
+    let width_of = |text: &str, font: &egui::FontId| {
+        painter
+            .layout_no_wrap(text.to_string(), font.clone(), MUTED)
+            .size()
+            .x
+    };
+    let badge_widths = [
+        width_of("working", small),
+        width_of("latest", small),
+        width_of("dead", small),
+    ];
+    let mut widest = REV_W;
+    for (index, node) in revisions.iter().enumerate() {
+        let mut width = width_of(&node.revision, mono);
+        let mut badges = 0usize;
+        let mut badges_width = 0.0;
+        if working_index == Some(index) {
+            badges_width += badge_widths[0];
+            badges += 1;
+        }
+        if latest == Some(index) {
+            badges_width += badge_widths[1];
+            badges += 1;
+        }
+        if node.state == "dead" {
+            badges_width += badge_widths[2];
+            badges += 1;
+        }
+        if badges > 0 {
+            // One gap after every badge: the last one is the breathing room
+            // `badge_fit` keeps before the cell's right edge.
+            width += REV_BADGE_GAP + badges_width + BADGE_GAP * badges as f32;
+        }
+        widest = widest.max(width);
+    }
+    widest.min(REV_COL_MAX)
+}
+
+/// The tag column's width, or `None` when no revision carries a name.
+fn tag_column_width(
+    painter: &egui::Painter,
+    revisions: &[graph::RevNode],
+    branch_labels: &[Option<String>],
+    small: &egui::FontId,
+) -> Option<f32> {
+    let width_of = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_string(), small.clone(), MUTED)
+            .size()
+            .x
+    };
+    let mut any = false;
+    let mut widest: f32 = 0.0;
+    for (index, node) in revisions.iter().enumerate() {
+        let mut parts = 0usize;
+        let mut width = 0.0;
+        if let Some(label) = &branch_labels[index] {
+            width += width_of(label);
+            parts += 1;
+            any = true;
+        }
+        if let Some((tag, more)) = shown_tag(&node.tags) {
+            width += width_of(tag);
+            parts += 1;
+            any = true;
+            if more > 0 {
+                width += width_of(&format!("+{more}"));
+                parts += 1;
+            }
+        }
+        if parts > 0 {
+            // One gap after every name, matching `badge_fit`'s right margin.
+            width += BADGE_GAP * parts as f32;
+        }
+        widest = widest.max(width);
+    }
+    any.then(|| widest.clamp(TAG_COL_MIN, TAG_COL_MAX))
+}
+
+/// The branch tag each branch's first revision shows in the tag column.
+fn first_branch_labels(history: &History, branches: &[graph::Branch]) -> Vec<Option<String>> {
+    let mut labels = vec![None; history.revisions.len()];
+    for branch in branches {
+        let Some(&first) = branch.revisions.first() else {
+            continue;
+        };
+        if let Some(label) = history.branch_label(&branch.id) {
+            labels[first] = Some(label.to_string());
+        }
+    }
+    labels
 }
 
 /// The lowercased text of every revision, built once when a log is loaded.
@@ -886,6 +1002,12 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
     }
     let lanes = branches.iter().map(|branch| branch.lane).max().unwrap_or(0) + 1;
     let gutter = GUTTER_LEFT + (lanes.saturating_sub(1)) as f32 * LANE_GAP + 10.0;
+    let working_index = state.history.revisions.iter().position(|node| {
+        !state.working.is_empty() && node.revision == state.working && state.working != "0"
+    });
+    let latest = state.history.latest_trunk_index();
+    let branch_labels = first_branch_labels(&state.history, &branches);
+
     let header_h = 20.0;
     let (header, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), header_h),
@@ -893,8 +1015,20 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
     );
     let painter = ui.painter_at(header);
     let small = egui::TextStyle::Small.resolve(ui.style());
+    let mono = small_monospace();
     let y = header.center().y;
     let rev_x = header.left() + gutter + 2.0;
+    let rev_w = revision_column_width(
+        &painter,
+        &state.history.revisions,
+        working_index,
+        latest,
+        &mono,
+        &small,
+    );
+    let tag_w = tag_column_width(&painter, &state.history.revisions, &branch_labels, &small);
+    let tag_x = rev_x + rev_w + COL_GAP;
+    let msg_x = tag_w.map_or(rev_x + rev_w + COL_GAP, |width| tag_x + width + COL_GAP);
     let date_right = header.right() - 6.0;
     let author_right = date_right - DATE_W;
     painter.text(
@@ -904,8 +1038,17 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
         small.clone(),
         MUTED,
     );
+    if tag_w.is_some() {
+        painter.text(
+            egui::pos2(tag_x, y),
+            egui::Align2::LEFT_CENTER,
+            "Tag",
+            small.clone(),
+            MUTED,
+        );
+    }
     painter.text(
-        egui::pos2(rev_x + REV_W, y),
+        egui::pos2(msg_x, y),
         egui::Align2::LEFT_CENTER,
         "Message",
         small.clone(),
@@ -933,10 +1076,6 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
         egui::Stroke::new(1.0_f32, egui::Color32::from_gray(225)),
     );
 
-    let working_index = state.history.revisions.iter().position(|node| {
-        !state.working.is_empty() && node.revision == state.working && state.working != "0"
-    });
-    let latest = state.history.latest_trunk_index();
     let trunk_rows: Vec<usize> = order
         .iter()
         .enumerate()
@@ -979,19 +1118,6 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
                 let row = row_of[index];
                 let lane = lane_of[index];
                 let tags = &node.tags;
-                let branch_label = if node.branch {
-                    graph::branch_id(&node.revision)
-                        .and_then(|id| state.history.branch_label(&id))
-                        .map(str::to_string)
-                } else {
-                    None
-                };
-                let first_on_branch = branch_label.is_some()
-                    && branches
-                        .iter()
-                        .find(|branch| branch.revisions.contains(&index))
-                        .and_then(|branch| branch.revisions.first())
-                        .is_some_and(|first| *first == index);
 
                 let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), ROW_H),
@@ -1021,22 +1147,89 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
                 let small = egui::TextStyle::Small.resolve(ui.style());
                 let body = egui::TextStyle::Body.resolve(ui.style());
                 let y = rect.center().y;
-                let rev_x = rect.left() + gutter + 2.0;
+                let row_rev_x = rect.left() + gutter + 2.0;
                 let rev_color = if node.branch { BRANCH } else { REV_TEXT };
-                painter.text(
-                    egui::pos2(rev_x, y),
+                let revision = painter.text(
+                    egui::pos2(row_rev_x, y),
                     egui::Align2::LEFT_CENTER,
                     &node.revision,
                     mono,
                     rev_color,
                 );
 
+                // The revision number carries its state badges. The cell's width was
+                // measured from the widest such run, so the message start never moves.
+                let rev_limit = row_rev_x + rev_w;
+                let mut badge_x = revision.right() + REV_BADGE_GAP;
+                let mut badges = 0;
+                if working_index == Some(index) {
+                    badge_x =
+                        badge_fit(&painter, badge_x, y, "working", &small, WORKING, rev_limit);
+                    badges += 1;
+                }
+                if latest == Some(index) {
+                    badge_x = badge_fit(&painter, badge_x, y, "latest", &small, LATEST, rev_limit);
+                    badges += 1;
+                }
+                if node.state == "dead" {
+                    badge_x = badge_fit(&painter, badge_x, y, "dead", &small, DEAD, rev_limit);
+                    badges += 1;
+                }
+                if badges > 0 {
+                    debug_assert!(
+                        badge_x <= rev_limit + 0.5,
+                        "a status badge escaped the revision column: {badge_x} > {rev_limit}"
+                    );
+                }
+
+                if let Some(tag_w) = tag_w {
+                    let tag_right = tag_x + tag_w;
+                    let mut x = tag_x;
+                    if let Some(label) = branch_labels[index].as_deref() {
+                        x = badge_fit(&painter, x, y, label, &small, BRANCH, tag_right);
+                    }
+                    if let Some((tag, more)) = shown_tag(tags) {
+                        let more_label = (more > 0).then(|| format!("+{more}"));
+                        let reserve = more_label.as_ref().map_or(0.0, |label| {
+                            painter
+                                .layout_no_wrap(label.clone(), small.clone(), MUTED)
+                                .size()
+                                .x
+                                + BADGE_GAP
+                        });
+                        x = badge_fit(&painter, x, y, tag, &small, REV_TEXT, tag_right - reserve);
+                        if let Some(label) = more_label {
+                            x = badge_fit(&painter, x, y, &label, &small, MUTED, tag_right);
+                        }
+                    }
+                    debug_assert!(
+                        x <= tag_right + 0.5,
+                        "a tag badge escaped its column: {x} > {tag_right}"
+                    );
+
+                    // The column is narrow by design; hovering it shows every name the
+                    // revision carries, including the tags behind a `+N`.
+                    let mut names = Vec::new();
+                    if let Some(label) = branch_labels[index].as_deref() {
+                        names.push(format!("branch: {label}"));
+                    }
+                    names.extend(tags.iter().cloned());
+                    if !names.is_empty()
+                        && ui.rect_contains_pointer(egui::Rect::from_min_max(
+                            egui::pos2(tag_x, rect.top()),
+                            egui::pos2(tag_right, rect.bottom()),
+                        ))
+                    {
+                        response.clone().on_hover_text(names.join("\n"));
+                    }
+                }
+
                 let date_right = rect.right() - 6.0;
                 let author_right = date_right - DATE_W;
                 // The author is right-aligned at author_right, so its text grows to the
-                // left. The message and the tag badges must stop before that left edge,
-                // not at the column's right edge. A normal name is shown whole; only one
-                // wider than AUTHOR_MAX_W is cut, so a wide window does not clip it.
+                // left. The message must stop before that left edge, not at the column's
+                // right edge. A normal name is shown whole; only one wider than
+                // AUTHOR_MAX_W is cut, so a wide window does not clip it.
                 let author_galley = painter.layout_job(one_line_job(
                     &node.author,
                     small.clone(),
@@ -1044,40 +1237,9 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
                     MUTED,
                 ));
                 let author_width = author_galley.size().x;
-                let msg_x = rev_x + REV_W;
                 let right_limit = author_right - author_width - 8.0;
-                let mut x = msg_x;
 
-                if index == working_index.unwrap_or(usize::MAX) {
-                    x = badge_fit(&painter, x, y, "working", &small, WORKING, right_limit);
-                }
-                if index == latest.unwrap_or(usize::MAX) {
-                    x = badge_fit(&painter, x, y, "latest", &small, LATEST, right_limit);
-                }
-                if node.state == "dead" {
-                    x = badge_fit(&painter, x, y, "dead", &small, DEAD, right_limit);
-                }
-                if first_on_branch {
-                    if let Some(label) = &branch_label {
-                        x = badge_fit(&painter, x, y, label, &small, BRANCH, right_limit);
-                    }
-                }
-                if let Some((tag, more)) = shown_tag(tags) {
-                    let more_label = (more > 0).then(|| format!("+{more}"));
-                    let reserve = more_label.as_ref().map_or(0.0, |label| {
-                        painter
-                            .layout_no_wrap(label.clone(), small.clone(), MUTED)
-                            .size()
-                            .x
-                            + 5.0
-                    });
-                    x = badge_fit(&painter, x, y, tag, &small, REV_TEXT, right_limit - reserve);
-                    if let Some(label) = more_label {
-                        x = badge_fit(&painter, x, y, &label, &small, MUTED, right_limit);
-                    }
-                }
-
-                draw_message(&painter, x.max(msg_x), y, &node.message, body, right_limit);
+                draw_message(&painter, msg_x, y, &node.message, body, right_limit);
                 painter.galley(
                     egui::pos2(
                         author_right - author_width,
@@ -1778,6 +1940,15 @@ mod tests {
             .find(|(text, _)| text == needle)
             .map(|(_, rect)| *rect)
             .unwrap_or_else(|| panic!("the window did not draw {needle:?}"))
+    }
+
+    /// The rectangle of one row text, elision flag included.
+    fn line_rect(lines: &[(String, egui::Rect, bool)], needle: &str) -> egui::Rect {
+        lines
+            .iter()
+            .find(|(text, _, _)| text == needle)
+            .map(|(_, rect, _)| *rect)
+            .unwrap_or_else(|| panic!("the list did not draw {needle:?}"))
     }
 
     /// The smallest painted box around a text: the button or combo it sits in.
@@ -2723,6 +2894,162 @@ mod tests {
         assert_eq!(
             breaks, 1,
             "only the break between the two branches remains: {gaps:?}"
+        );
+    }
+
+    #[test]
+    fn the_working_and_latest_badges_sit_right_after_the_revision_number() {
+        let mut state = sample();
+        let texts = list_lines(&mut state);
+
+        let working_rev = line_rect(&texts, "1.4");
+        let working = line_rect(&texts, "working");
+        let latest_rev = line_rect(&texts, "1.5");
+        let latest = line_rect(&texts, "latest");
+
+        assert!(
+            (working.left() - working_rev.right() - 6.0).abs() < 1.0,
+            "working does not hug its revision: {working:?} {working_rev:?}"
+        );
+        assert!(
+            (latest.left() - latest_rev.right() - 6.0).abs() < 1.0,
+            "latest does not hug its revision: {latest:?} {latest_rev:?}"
+        );
+    }
+
+    #[test]
+    fn the_message_column_starts_at_the_same_x_on_every_row() {
+        let mut state = sample();
+        let texts = list_lines(&mut state);
+
+        let tagged = line_rect(&texts, "Add the sample project");
+        let plain = line_rect(&texts, "Fix the misplaced brace");
+
+        assert!(
+            (tagged.left() - plain.left()).abs() < 0.5,
+            "a tag pushed the message right: tagged {tagged:?}, plain {plain:?}"
+        );
+    }
+
+    #[test]
+    fn the_tag_header_appears_only_when_the_file_has_tags() {
+        let mut state = sample();
+        let texts = list_lines(&mut state);
+        let header = line_rect(&texts, "Tag");
+        let tag = line_rect(&texts, "release_1_4");
+        let revision = line_rect(&texts, "1.4");
+        let message = line_rect(&texts, "Add the sample project");
+
+        assert!(
+            header.left() > revision.left(),
+            "the Tag header must sit right of the revision column: {header:?} {revision:?}"
+        );
+        assert!(
+            tag.left() >= header.left() && tag.right() < message.left(),
+            "the tag must sit between the revision and the message: {tag:?} {message:?}"
+        );
+
+        state.history.tags.clear();
+        for node in &mut state.history.revisions {
+            node.tags.clear();
+        }
+        let texts = list_lines(&mut state);
+        assert!(
+            !texts.iter().any(|(text, _, _)| text == "Tag"),
+            "a file without tags must not reserve a Tag column: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn working_and_latest_share_the_revision_cell_when_they_meet() {
+        let mut state = sample();
+        state.working = "1.5".into();
+        let texts = list_lines(&mut state);
+
+        let revision = line_rect(&texts, "1.5");
+        let working = line_rect(&texts, "working");
+        let latest = line_rect(&texts, "latest");
+        let message = line_rect(&texts, "Tidy the message text");
+
+        assert!(
+            (working.left() - revision.right() - 6.0).abs() < 1.0,
+            "working does not hug the revision: {working:?} {revision:?}"
+        );
+        assert!(
+            (latest.left() - working.right() - 5.0).abs() < 1.0,
+            "the badges overlap or drift apart: {working:?} {latest:?}"
+        );
+        assert!(
+            latest.right() <= message.left(),
+            "the badges take room from the message: {latest:?} {message:?}"
+        );
+    }
+
+    #[test]
+    fn the_dead_badge_stays_in_the_revision_cell() {
+        let mut state = sample();
+        let index = index_of(&state, "1.3");
+        state.history.revisions[index].state = "dead".into();
+        let texts = list_lines(&mut state);
+
+        let revision = line_rect(&texts, "1.3");
+        let dead = line_rect(&texts, "dead");
+        let message = line_rect(&texts, "Fix the misplaced brace");
+
+        assert!(
+            (dead.left() - revision.right() - 6.0).abs() < 1.0,
+            "dead does not hug its revision: {dead:?} {revision:?}"
+        );
+        assert!(
+            dead.right() <= message.left(),
+            "dead takes room from the message: {dead:?} {message:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_tag_is_elided_inside_the_tag_column() {
+        let mut state = sample();
+        let index = index_of(&state, "1.4");
+        state.history.revisions[index].tags =
+            vec!["BSC_GK602526_1_CHENSHAOYU_ABCDEFGHIJKLMNOP".into()];
+        let texts = list_lines(&mut state);
+
+        let tag = texts
+            .iter()
+            .find(|(text, _, _)| text.starts_with("BSC_GK602526"))
+            .expect("the row paints its tag");
+        let message = line_rect(&texts, "Add the sample project");
+
+        assert!(
+            tag.0.ends_with('…'),
+            "a tag wider than its column ends in an ellipsis: {tag:?}"
+        );
+        assert!(
+            tag.1.right() <= message.left(),
+            "the tag runs into the message column: {tag:?} {message:?}"
+        );
+    }
+
+    #[test]
+    fn the_revision_column_stops_at_the_safety_cap() {
+        let mut state = sample();
+        let index = index_of(&state, "1.2.4.1");
+        state.history.revisions[index].revision = "1.2.4.10.2.1".into();
+        state.history.revisions[index].state = "dead".into();
+        state.working = "1.2.4.10.2.1".into();
+        state.history.tags.clear();
+        for node in &mut state.history.revisions {
+            node.tags.clear();
+        }
+
+        let texts = list_lines(&mut state);
+        let revision = line_rect(&texts, "1.2.4.10.2.1");
+        let message = line_rect(&texts, "Vendor fix, first round");
+        let start = message.left() - revision.left();
+
+        assert!(
+            (161.0..=163.0).contains(&start),
+            "the revision column must stop at its 150 px cap plus the 12 px gap: {start} px"
         );
     }
 }
