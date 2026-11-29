@@ -281,24 +281,6 @@ impl App {
                 });
 
                 ui.menu_button("Tools", |ui| {
-                    let login = ui
-                        .add_enabled(!self.runner.running, egui::Button::new("Login…"))
-                        .on_disabled_hover_text("Stop the running cvs command first");
-                    if login.clicked() {
-                        self.open_dialog(Dialog::Login {
-                            password: String::new(),
-                            connection: ConnectionForm::from_root(&self.default_connection()),
-                        });
-                        ui.close();
-                    }
-                    let logout = ui
-                        .add_enabled(!self.runner.running, egui::Button::new("Logout"))
-                        .on_disabled_hover_text("Stop the running cvs command first");
-                    if logout.clicked() {
-                        self.cvs_command(Cmd::Logout);
-                        ui.close();
-                    }
-                    ui.separator();
                     if ui.button("Command Line…").clicked() {
                         self.open_dialog(Dialog::CommandLine {
                             text: "cvs ".to_string(),

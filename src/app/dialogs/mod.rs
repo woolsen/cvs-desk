@@ -10,9 +10,9 @@ mod command_line;
 mod commit;
 mod connection;
 pub(crate) use connection::ConnectionForm;
+pub(crate) mod credentials;
 pub(super) mod history;
 mod import;
-mod login;
 mod preferences;
 mod repository;
 pub(super) mod tags;
@@ -32,10 +32,7 @@ pub(super) enum Dialog {
         text: String,
         force: bool,
     },
-    Login {
-        password: String,
-        connection: ConnectionForm,
-    },
+    Credentials(Box<credentials::CredentialsState>),
     Preferences {
         tab: usize,
         draft: Box<Prefs>,
@@ -62,7 +59,7 @@ pub(super) enum DialogAction {
     TagsRetry,
     TagsDetail,
     Commit,
-    Login,
+    CredentialsLogin,
     SavePrefs,
     RunLine,
     HistoryRefresh,
@@ -108,10 +105,7 @@ impl App {
                 ),
                 Dialog::Tags(state) => tags::show(ctx, state, busy, has_cvs),
                 Dialog::Commit { text, force } => commit::show(ctx, text, force, &sel_names),
-                Dialog::Login {
-                    password,
-                    connection,
-                } => login::show(ctx, password, connection, busy),
+                Dialog::Credentials(state) => credentials::show(ctx, state, busy),
                 Dialog::Preferences { tab, draft } => preferences::show(ctx, tab, draft),
                 Dialog::CommandLine { text } => command_line::show(ctx, text, &cvsroot),
                 Dialog::History(state) => {
@@ -215,7 +209,7 @@ impl App {
             }
             DialogAction::Import => import::apply(self, d),
             DialogAction::Commit => commit::apply(self, d),
-            DialogAction::Login => login::apply(self, d),
+            DialogAction::CredentialsLogin => credentials::apply(self, d),
             DialogAction::SavePrefs => preferences::apply(self, d),
             DialogAction::RunLine => command_line::apply(self, d),
             DialogAction::Close

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::Instant;
 
-use cvsdesk::cvs::{Msg, Runner};
+use cvsdesk::cvs::{CommandRequest, Msg, Runner};
 use cvsdesk::demo;
 use cvsdesk::entries::{self, Row, State};
 use cvsdesk::prefs::Prefs;
@@ -90,11 +90,20 @@ pub(super) enum TagWait {
     Detail { tag: String },
 }
 
-/// Why a login command is running: a checkout waiting for its password, or a module list.
+/// A command that stopped for a missing pserver password, kept for a retry after login.
+#[derive(Clone, Debug)]
+pub(crate) struct RetryAfterLogin {
+    pub dir: PathBuf,
+    pub request: CommandRequest,
+}
+
+/// Why a login command is running: a checkout waiting for its password, a module list, or
+/// the credentials window.
 #[derive(Clone, Debug)]
 pub(super) enum LoginPurpose {
     Checkout,
     Modules { root: String },
+    Credentials { retry: Option<RetryAfterLogin> },
 }
 
 /// The file whose log reply will fill the File History window.
@@ -249,6 +258,8 @@ pub(crate) struct App {
     pending_checkout: Option<PendingCheckout>,
     /// The login command that will resume a checkout or a module list.
     login_purpose: Option<LoginPurpose>,
+    /// A foreground command kept for a retry when it stops for a missing password.
+    last_command: Option<RetryAfterLogin>,
     /// A `checkout -c` reply is expected in the Console.
     module_list_waiting: bool,
     /// The fields of the last successful checkout, offered again for the same root.
@@ -459,6 +470,7 @@ impl App {
             checkout_waiting: None,
             pending_checkout: None,
             login_purpose: None,
+            last_command: None,
             module_list_waiting: false,
             last_checkout: None,
             pending: Vec::new(),

@@ -12,10 +12,13 @@ use cvsdesk::entries::{Origin, State};
 use cvsdesk::history::History;
 
 use crate::app::dialogs::checkout;
+use crate::app::dialogs::credentials;
 use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
-use crate::app::{AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, TagWait};
+use crate::app::{
+    AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, RetryAfterLogin, TagWait,
+};
 
 impl App {
     // -- running commands ---------------------------------------------------
@@ -51,6 +54,7 @@ impl App {
         self.checkout_waiting = None;
         self.pending_checkout = None;
         self.login_purpose = None;
+        self.last_command = None;
         self.module_list_waiting = false;
         // A new command replaces whatever the file menu was waiting to run.
         self.get_then = None;
@@ -58,6 +62,7 @@ impl App {
         req.prune = self.prefs.prune;
         let password = req.password.clone();
         let root = self.root_for(&req);
+        self.last_command = retry_for(&req, &dir, &self.dir, root.clone());
         let globals = self.prefs.globals();
         let args = req.to_args(&root, &globals);
         let line = req.to_line("cvs", &root, &globals);
@@ -614,6 +619,8 @@ impl App {
             let login_purpose = self.login_purpose.take();
             let module_list = std::mem::take(&mut self.module_list_waiting);
             let checkout_dir = self.checkout_waiting.take();
+            let had_login = login_purpose.is_some();
+            let had_checkout = checkout_dir.is_some();
             let mut moved = false;
             let mut checkout_failed = false;
             if let Some(purpose) = login_purpose {
@@ -691,6 +698,49 @@ impl App {
                             };
                         }
                     }
+                    LoginPurpose::Credentials { retry } => {
+                        if ok {
+                            if let Some(retry) = retry {
+                                if matches!(self.dialog, Some(Dialog::Credentials(_))) {
+                                    self.dialog = None;
+                                }
+                                let dir = retry.dir.clone();
+                                let request = retry.request.clone();
+                                if self.start_in(dir, request, OutputKind::Console) {
+                                    self.status = "Retrying…".into();
+                                } else {
+                                    credentials::open_retry(self, retry);
+                                    if let Some(Dialog::Credentials(state)) = self.dialog.as_mut() {
+                                        state.warning =
+                                            "Could not start the command. See the Console.".into();
+                                    }
+                                }
+                            } else {
+                                if matches!(self.dialog, Some(Dialog::Credentials(_))) {
+                                    self.dialog = None;
+                                }
+                                self.status = "Logged in".into();
+                            }
+                        } else {
+                            let message = if stopped {
+                                "Stopped.".to_string()
+                            } else {
+                                command_error(&self.captured)
+                            };
+                            if let Some(Dialog::Credentials(state)) = self.dialog.as_mut() {
+                                state.warning = if stopped {
+                                    "Login stopped.".to_string()
+                                } else {
+                                    format!("Login failed: {message}")
+                                };
+                            }
+                            self.status = if stopped {
+                                "Login stopped".into()
+                            } else {
+                                "Login failed".into()
+                            };
+                        }
+                    }
                 }
             }
             // A checkout that worked has created a folder worth showing. Anything else
@@ -724,14 +774,10 @@ impl App {
                         command_error(&self.captured)
                     };
                     if let Some(pending) = self.pending_checkout.take() {
-                        let lower = message.to_ascii_lowercase();
-                        let needs_password = lower.contains("no saved password")
-                            || lower.contains("authorization failed")
-                            || lower.contains("authentication failed");
                         let warning = if stopped {
                             "Checkout stopped. The folder may be partial; click Checkout to retry."
                                 .to_string()
-                        } else if needs_password {
+                        } else if needs_password(&message) {
                             format!(
                                 "No saved password for this root. Enter the password above and click Checkout again. ({message})"
                             )
@@ -758,6 +804,24 @@ impl App {
                     let message = command_error(&self.captured);
                     checkout::warn_dialog(self, format!("Could not list modules: {message}"));
                     self.status = "Could not list modules — see the Console".into();
+                }
+            }
+            // A normal command that stopped before its request began for a missing or
+            // wrong password gets the credentials window, and the request runs again
+            // after the login. Checkout, a login and a module list handle their own.
+            if !stopped
+                && exit_code != Some(0)
+                && !background
+                && !had_login
+                && !had_checkout
+                && !module_list
+                && self.dialog.is_none()
+            {
+                let message = command_error(&self.captured);
+                if needs_password(&message) {
+                    if let Some(retry) = self.last_command.take() {
+                        credentials::open_retry(self, retry);
+                    }
                 }
             }
             if let Some(wait) = self.history_waiting.take() {
@@ -1452,6 +1516,39 @@ fn command_error(lines: &[String]) -> String {
         .unwrap_or_else(|| "cvs failed".to_string())
 }
 
+/// The request to replay after a login. Only a foreground command in the window's folder
+/// is kept; checkout, login and logout handle their own flow, and a command from another
+/// folder has a different root and would retry in the wrong place.
+fn retry_for(
+    req: &CommandRequest,
+    dir: &Path,
+    app_dir: &Path,
+    root: String,
+) -> Option<RetryAfterLogin> {
+    if dir != app_dir
+        || matches!(req.cmd, Cmd::Login | Cmd::Logout | Cmd::Checkout)
+        || root.trim().is_empty()
+    {
+        return None;
+    }
+    let mut request = req.clone();
+    request.root = Some(root);
+    Some(RetryAfterLogin {
+        dir: dir.to_path_buf(),
+        request,
+    })
+}
+
+/// Whether a failed command stopped before its request began because the pserver password
+/// is missing or wrong. These are the client's own lines, so no server text can match them
+/// by accident.
+fn needs_password(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("no saved password")
+        || lower.contains("authorization failed")
+        || lower.contains("authentication failed")
+}
+
 /// A checkout status line such as `U src/file.rs` or `C src/file.rs`.
 fn is_status_line(line: &str) -> bool {
     let bytes = line.as_bytes();
@@ -1474,6 +1571,58 @@ mod tests {
             command_error(&lines),
             "cvs [login aborted]: authorization failed"
         );
+    }
+
+    #[test]
+    fn a_missing_or_wrong_password_is_recognized() {
+        assert!(needs_password(
+            "cvs [update aborted]: no saved password for this root; run 'cvs login' first"
+        ));
+        assert!(needs_password("cvs [login aborted]: authorization failed"));
+        assert!(needs_password(
+            "cvs [update aborted]: authentication failed"
+        ));
+        assert!(!needs_password("cvs [update aborted]: cannot find module"));
+    }
+
+    #[test]
+    fn a_foreground_command_is_kept_for_a_retry() {
+        let dir = Path::new("C:\\work");
+        let request = CommandRequest::new(Cmd::Update);
+        let retry = retry_for(&request, dir, dir, ":pserver:ann@host:/repo".to_string())
+            .expect("a foreground update can run again");
+        assert_eq!(retry.dir, dir);
+        assert_eq!(
+            retry.request.root.as_deref(),
+            Some(":pserver:ann@host:/repo")
+        );
+        assert_eq!(retry.request.cmd, Cmd::Update);
+    }
+
+    #[test]
+    fn a_login_logout_or_checkout_is_not_kept_for_the_generic_retry() {
+        let dir = Path::new("C:\\work");
+        for cmd in [Cmd::Login, Cmd::Logout, Cmd::Checkout] {
+            assert!(retry_for(
+                &CommandRequest::new(cmd),
+                dir,
+                dir,
+                ":pserver:ann@host:/repo".to_string()
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn a_command_from_another_folder_is_not_kept_for_the_generic_retry() {
+        let request = CommandRequest::new(Cmd::Update);
+        assert!(retry_for(
+            &request,
+            Path::new("C:\\work"),
+            Path::new("D:\\example"),
+            ":pserver:ann@host:/repo".to_string()
+        )
+        .is_none());
     }
 
     #[test]

@@ -98,6 +98,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         checkout_waiting: None,
         pending_checkout: None,
         login_purpose: None,
+        last_command: None,
         module_list_waiting: false,
         last_checkout: None,
         pending: Vec::new(),

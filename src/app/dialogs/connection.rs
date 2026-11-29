@@ -146,11 +146,6 @@ impl ConnectionForm {
         self.kind == ConnKind::Pserver
     }
 
-    /// Whether the raw text itself carries a password, so Login can run without the field.
-    pub(crate) fn has_embedded_password(&self) -> bool {
-        self.raw_mode && has_password(&self.raw)
-    }
-
     /// Make the raw CVSROOT the source of truth, starting from the fields.
     pub(crate) fn use_raw(&mut self) {
         if !self.raw_mode {
@@ -249,12 +244,6 @@ pub(super) fn is_pserver(root: &str) -> bool {
     }
 }
 
-/// Whether the root text itself carries a password, even when the rest is malformed.
-pub(super) fn has_password(root: &str) -> bool {
-    let root = root.trim();
-    cvsdesk::entries::clean_root(root) != root
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,8 +288,6 @@ mod tests {
         let (root, password) = split_root(":pserver:ann:secret@host");
         assert_eq!(root, ":pserver:ann@host");
         assert_eq!(password, None);
-        assert!(has_password(":pserver:ann:secret@host"));
-        assert!(!has_password(":pserver:ann@host:/repo"));
     }
 
     #[test]
@@ -309,7 +296,6 @@ mod tests {
         assert_eq!(root, "pserver:ann@host:/repo");
         assert_eq!(password, None);
         assert!(is_pserver("pserver:ann@host:/repo"));
-        assert!(has_password("pserver:ann:secret@host:/repo"));
     }
 
     #[test]
