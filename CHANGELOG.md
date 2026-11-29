@@ -13,10 +13,12 @@ All notable changes to CVS Desk are recorded here. The format follows
   place. The window offers a restart, and the next start deletes the replaced image.
 - The repository names a folder shows are kept for a week in
   `%LOCALAPPDATA%\CVSDesk\server-names.toml`. A folder read less than an hour ago opens
-  from the file; an older one is shown at once and checked again in the background. One
-  `rlog -R` reply now fills the cache for every folder below it, and a scan that outlives
-  the folder keeps running. **Refresh server list** still asks again, and a successful
-  commit or folder update drops the saved names so a removed file cannot come back.
+  from the file; an older one is shown at once and checked again in the background.
+  Each folder is read on its own with `rlog -R -l`, so a folder on top of a huge subtree
+  opens at once instead of walking the whole tree, and a scan that outlives the folder
+  keeps running. A stopped read stays stopped for ten minutes, and **Refresh server list**
+  asks again at once; a successful commit or folder update drops the saved names so a
+  removed file cannot come back.
 
 ### Changed
 

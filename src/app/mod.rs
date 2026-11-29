@@ -724,6 +724,7 @@ impl eframe::App for App {
         self.shot_tick(ctx);
         if self.loading.is_some()
             || self.remote.is_some()
+            || self.remote_state == RemoteState::Loading
             || self.runner.running
             || self.update.as_ref().is_some_and(update::Job::running)
         {

@@ -1,14 +1,13 @@
 //! The server-name listing that is merged into the working copy's file list.
 //!
 //! It is deliberately separate from [`crate::cvs::Runner`]: browsing must not take the one
-//! command slot, print into the console, or make the window wait. `cvs rlog -R` sends only
-//! names, so the transfer is small even for a folder with many files. The listing runs in
-//! this process through `engine::run`.
+//! command slot, print into the console, or make the window wait. `cvs rlog -R -l` sends
+//! only the names in the open folder, so one read stays small even when the folder sits on
+//! top of a huge subtree. The listing runs in this process through `engine::run`.
 //!
-//! One reply describes the whole subtree below the folder, so every folder it mentions is
-//! remembered. That is the cache in [`cvsdesk::server_cache`]: opening a child folder does
-//! not ask the server again, and a scan that outlives the folder it started in finishes in
-//! a background thread and still fills the cache.
+//! Every folder is read on its own and remembered in [`cvsdesk::server_cache`]. Opening it
+//! again within the reuse window does not ask the server; a scan that outlives the folder
+//! it started in finishes in a background thread and still fills the cache.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -26,6 +25,9 @@ use crate::app::{App, RemoteState};
 /// How many scans may keep running after the folder they were started in is left. One is
 /// enough for the usual walk down and back up; the second covers a quick double step.
 const MAX_DETACHED: usize = 2;
+/// How long a partial listing is shown without asking the server again. Stop and a failed
+/// read mean stop, not "try the same huge read on every visit"; Refresh asks again now.
+const PARTIAL_SECONDS: u64 = 10 * 60;
 /// How often the cache file is written while the window is open.
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 
@@ -36,7 +38,7 @@ pub(super) enum Msg {
     Failed(String),
 }
 
-/// A running `cvs rlog -R` and the channel that carries its lines back.
+/// A running `cvs rlog -R -l` and the channel that carries its lines back.
 pub(super) struct Loader {
     pub(super) rx: Receiver<Msg>,
     /// The cache key of the folder this scan was started for.
@@ -61,7 +63,7 @@ impl Loader {
             let mut sink = RemoteSink { tx };
             let request = Request {
                 cwd: dir,
-                args: vec!["rlog".to_string(), "-R".to_string(), command_repo],
+                args: scan_args(&command_repo),
                 password: None,
             };
             match engine::run(request, &mut sink, &worker_cancel) {
@@ -154,8 +156,9 @@ impl Sink for RemoteSink {
 
 impl App {
     /// Show the repository names for this folder, from the cache when this window already
-    /// read them, otherwise in the background. A listing older than an hour is shown at
-    /// once and checked again; one older than a week is not used at all.
+    /// read them, otherwise in the background. A complete listing older than an hour is
+    /// shown at once and checked again; a partial one is left alone for ten minutes so
+    /// Stop means stop; a listing older than a week is not used at all.
     pub(super) fn start_remote_listing(&mut self) {
         self.leave_remote_for_another_folder();
         if !self.remote_enabled || self.taking_shot() {
@@ -193,6 +196,19 @@ impl App {
                     log::debug!(
                         target: "cvsdesk::remote",
                         "phase=cache result=hit age_s={} names={}",
+                        entry.age(now),
+                        entry.listing.files.len() + entry.listing.dirs.len()
+                    );
+                    return;
+                }
+                if !entry.complete && entry.age(now) <= PARTIAL_SECONDS && !checking {
+                    // Stop left these names on purpose. Asking again on the next visit
+                    // would undo the Stop and, on a large folder, start the same slow
+                    // read over and over. Refresh server list is the way to ask now.
+                    self.remote_state = RemoteState::Stopped;
+                    log::debug!(
+                        target: "cvsdesk::remote",
+                        "phase=cache result=partial-shown age_s={} names={}",
                         entry.age(now),
                         entry.listing.files.len() + entry.listing.dirs.len()
                     );
@@ -864,13 +880,21 @@ impl App {
         let Some(entry) = self.remote_cache.peek(&key) else {
             return String::new();
         };
-        let age = format_age(entry.age(server_cache::now()));
+        let now = server_cache::now();
+        let age = format_age(entry.age(now));
+        let checking = self.remote.as_ref().is_some_and(|loader| loader.key == key)
+            || self
+                .detached
+                .iter()
+                .any(|scan| scan.key == key && scan.accept);
         if entry.complete {
-            if entry.is_fresh(server_cache::now()) {
+            if entry.is_fresh(now) && !checking {
                 format!("Saved names read {age}. Refresh server list to check the server.")
             } else {
                 format!("Saved names read {age}; checking the server now.")
             }
+        } else if entry.age(now) <= PARTIAL_SECONDS && !checking {
+            format!("Partial saved names read {age}. Refresh server list to read the rest.")
         } else {
             format!("Partial saved names read {age}; checking the server now.")
         }
@@ -903,6 +927,17 @@ impl App {
             );
         }
     }
+}
+
+/// The arguments that read the names in one folder and no folder below it. `-l` keeps a
+/// folder that sits on a huge subtree from turning one visit into a multi-minute read.
+fn scan_args(repo: &str) -> Vec<String> {
+    vec![
+        "rlog".to_string(),
+        "-R".to_string(),
+        "-l".to_string(),
+        repo.to_string(),
+    ]
 }
 
 fn join_repository(repo: &str, relative: &str) -> String {
@@ -1103,6 +1138,73 @@ mod tests {
         assert!(app.rows.iter().any(|row| row.name == "old.txt"));
         assert_eq!(app.remote_state, RemoteState::Loading);
         assert!(app.remote.is_some(), "a stale listing is checked again");
+    }
+
+    #[test]
+    fn an_old_partial_listing_is_checked_again() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        let key = server_cache::key(&app.root, &app.repository);
+        app.remote_cache.put_partial(
+            key,
+            Listing {
+                files: vec!["stopped.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            server_cache::now() - PARTIAL_SECONDS - 1,
+            1,
+        );
+
+        app.start_remote_listing();
+
+        assert!(
+            app.remote.is_some(),
+            "a partial listing older than the grace period is read again"
+        );
+        assert_eq!(app.remote_state, RemoteState::Loading);
+    }
+
+    #[test]
+    fn a_fresh_partial_listing_is_shown_without_reading_again() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        app.remote_enabled = true;
+        cache(
+            &mut app.remote_cache,
+            &app.root,
+            &app.repository,
+            Listing {
+                files: vec!["stopped.txt".to_string()],
+                dirs: Vec::new(),
+            },
+            false,
+        );
+
+        app.start_remote_listing();
+
+        assert!(
+            app.remote.is_none(),
+            "Stop must not be undone by the next visit"
+        );
+        assert_eq!(app.remote_state, RemoteState::Stopped);
+        assert!(app.rows.iter().any(|row| row.name == "stopped.txt"));
+    }
+
+    #[test]
+    fn the_listing_reads_only_the_open_folder() {
+        assert_eq!(
+            scan_args("sampleproj/docs"),
+            vec![
+                "rlog".to_string(),
+                "-R".to_string(),
+                "-l".to_string(),
+                "sampleproj/docs".to_string()
+            ],
+            "a folder on top of a huge subtree must not read the whole tree"
+        );
     }
 
     #[test]

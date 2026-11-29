@@ -1,10 +1,9 @@
 //! The repository-name cache kept between runs of the window.
 //!
-//! One `rlog -R` reply can describe a whole subtree, so the cache holds one compact
-//! listing per repository folder. The file is plain TOML under
-//! `%LOCALAPPDATA%\CVSDesk\server-names.toml`; a folder whose entry is less than an hour
-//! old is reused without asking the server, an older one is shown first and checked in the
-//! background, and anything older than a week is forgotten.
+//! Each folder's names are kept as one compact listing under that folder's key. The file is
+//! plain TOML under `%LOCALAPPDATA%\CVSDesk\server-names.toml`; a folder whose entry is less
+//! than an hour old is reused without asking the server, an older one is shown first and
+//! checked in the background, and anything older than a week is forgotten.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};

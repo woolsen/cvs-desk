@@ -11,8 +11,8 @@
 //! | [`prefs`] | the settings, kept in one text file beside the program |
 //! | [`graph`] | reading `cvs log` and drawing a file's revisions |
 //! | [`history`] | a file's full log: tags, branches, previous revisions |
-//! | [`remote`] | the repository names one `rlog -R` reply holds |
-//! | [`server_cache`] | those names, kept for a week and reused by every folder below |
+//! | [`remote`] | the repository names one folder read holds |
+//! | [`server_cache`] | those names, kept for a week and reused when a folder opens again |
 //! | [`demo`] | a sample working folder, so the program can be tried with no server |
 //! | [`util`] | small shared helpers |
 //! | [`client`] | the `cvs` command-line client this project also builds |

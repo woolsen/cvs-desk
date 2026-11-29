@@ -416,7 +416,7 @@ impl App {
         if self.start_in(plan.dir.clone(), req, OutputKind::Console) {
             // Fetching one file that is already on the server cannot change the names
             // the repository holds. Keep the cached listing, so the refresh after the
-            // command does not scan the whole subtree again.
+            // command does not read the folder's names again.
             self.names_after_command = false;
             self.get_then = Some(plan);
             true
