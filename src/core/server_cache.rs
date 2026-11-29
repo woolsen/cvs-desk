@@ -17,8 +17,9 @@ pub const FRESH_SECONDS: u64 = 60 * 60;
 pub const MAX_AGE_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// The most names the whole cache may hold, so a week of browsing stays small.
 pub const MAX_NAMES: usize = 200_000;
-/// The most folders the cache may hold, including folders with no names.
-pub const MAX_ENTRIES: usize = 8_192;
+/// The most folders the cache may hold, including folders with no names. A large
+/// repository with one entry per folder can pass the old 8,192 limit while browsing.
+pub const MAX_ENTRIES: usize = 32_768;
 
 const VERSION: i64 = 1;
 const FILE_NAME: &str = "server-names.toml";
@@ -30,6 +31,12 @@ pub struct Entry {
     /// True when a scan has walked the folder and its subfolders, so its folder list is
     /// known. A later files-only read keeps this flag and the folders it already found.
     pub complete: bool,
+    /// True when the file list is complete: a full subtree scan, or a files-only read
+    /// that ran to the end. A stopped scan may have seen only some of the files.
+    pub files_complete: bool,
+    /// The scan generation that last verified the folder list. A files-only read updates
+    /// the files but not this number, so an older full scan can still fill in folders.
+    pub dirs_seq: u64,
     /// When the server was read, in Unix seconds.
     pub checked: u64,
     /// The scan number, so a scan that started earlier cannot replace a newer result.
@@ -123,6 +130,22 @@ impl Cache {
         self.entries.get(key).cloned()
     }
 
+    /// Move every cached ancestor of a repository folder to the recent end. A scan below
+    /// it can then fill the cache without evicting the folder the reader came from.
+    pub fn touch_ancestors(&mut self, root: &str, repository: &str) {
+        let mut repo = repository.trim().trim_end_matches('/');
+        while let Some((parent, _)) = repo.rsplit_once('/') {
+            self.touch_existing(&key(root, parent));
+            repo = parent;
+        }
+    }
+
+    fn touch_existing(&mut self, key: &str) {
+        if self.entries.contains_key(key) {
+            self.touch(key);
+        }
+    }
+
     fn touch(&mut self, key: &str) {
         if let Some(at) = self.order.iter().position(|old| old == key) {
             if let Some(old) = self.order.remove(at) {
@@ -169,7 +192,9 @@ impl Cache {
     }
 
     /// Keep a finished scan. A scan that started earlier than the stored one is refused,
-    /// so a slow background reply cannot replace a newer listing.
+    /// so a slow background reply cannot replace a newer listing. The one exception is a
+    /// newer files-only read: it knows the files but not the folders, so the full scan's
+    /// folder list is merged into it instead of being thrown away.
     pub fn put_complete(
         &mut self,
         key: String,
@@ -178,8 +203,43 @@ impl Cache {
         seq: u64,
         protect: Option<&str>,
     ) -> bool {
-        if self.entries.get(&key).is_some_and(|old| old.seq > seq) {
-            return false;
+        if let Some(old) = self.entries.get(&key).cloned() {
+            if old.seq > seq {
+                // This full scan is older than a folder list that was already verified,
+                // or older than a later partial read. Its folders cannot be trusted to
+                // add names back; keeping the stored entry is the safe choice.
+                if old.dirs_seq >= seq {
+                    return false;
+                }
+                let listing = Listing {
+                    dirs: listing.dirs.clone(),
+                    files: if old.files_complete {
+                        old.listing.files.clone()
+                    } else {
+                        union_files(&old.listing.files, &listing.files)
+                    },
+                    details: old.listing.details.clone(),
+                    detailed: old.files_complete && old.listing.detailed,
+                };
+                if Self::count(&listing) > self.max_names {
+                    return false;
+                }
+                let dirs_seq = seq;
+                let seq = old.seq.max(seq);
+                self.store(
+                    key,
+                    Entry {
+                        listing,
+                        complete: true,
+                        files_complete: true,
+                        dirs_seq,
+                        checked,
+                        seq,
+                    },
+                    protect,
+                );
+                return true;
+            }
         }
         if Self::count(&listing) > self.max_names {
             return false;
@@ -189,6 +249,8 @@ impl Cache {
             Entry {
                 listing,
                 complete: true,
+                files_complete: true,
+                dirs_seq: seq,
                 checked,
                 seq,
             },
@@ -197,13 +259,29 @@ impl Cache {
         true
     }
 
-    /// Keep the names a stopped scan found so far. A partial listing never replaces a
-    /// complete one and never removes a name.
-    pub fn put_partial(&mut self, key: String, listing: Listing, checked: u64, seq: u64) -> bool {
-        let (listing, seq) = match self.entries.get(&key) {
-            Some(old) if old.complete => return false,
-            Some(old) => (union(&old.listing, &listing), old.seq.max(seq)),
-            None => (listing, seq),
+    /// Keep the names a stopped scan found so far. A partial listing never removes a
+    /// name. A stopped full scan merges into a complete entry and marks it incomplete
+    /// because the folder list was not verified in this read. A stopped files-only read
+    /// leaves a complete entry alone: it never tried to verify the folders.
+    pub fn put_partial(
+        &mut self,
+        key: String,
+        listing: Listing,
+        checked: u64,
+        seq: u64,
+        protect: Option<&str>,
+        keep_complete: bool,
+    ) -> bool {
+        let (listing, dirs_seq, checked, seq) = match self.entries.get(&key).cloned() {
+            Some(old) if old.seq > seq => return false,
+            Some(old) if keep_complete && old.complete => return false,
+            Some(old) => (
+                union(&old.listing, &listing),
+                old.dirs_seq,
+                checked,
+                old.seq.max(seq),
+            ),
+            None => (listing, 0, checked, seq),
         };
         if Self::count(&listing) > self.max_names {
             return false;
@@ -213,10 +291,12 @@ impl Cache {
             Entry {
                 listing,
                 complete: false,
+                files_complete: false,
+                dirs_seq,
                 checked,
                 seq,
             },
-            None,
+            protect,
         );
         true
     }
@@ -240,6 +320,7 @@ impl Cache {
             .as_ref()
             .map(|entry| entry.listing.dirs.clone())
             .unwrap_or_default();
+        let dirs_seq = old.as_ref().map(|entry| entry.dirs_seq).unwrap_or(0);
         let listing = Listing {
             dirs,
             detailed: true,
@@ -253,6 +334,8 @@ impl Cache {
             Entry {
                 listing,
                 complete: old.as_ref().is_some_and(|entry| entry.complete),
+                files_complete: true,
+                dirs_seq,
                 checked,
                 seq,
             },
@@ -410,6 +493,10 @@ impl Cache {
                 .and_then(toml::Value::as_integer)
                 .and_then(|value| u64::try_from(value).ok())
                 .unwrap_or(0);
+            let complete = folder
+                .get("complete")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
             let entry = Entry {
                 listing: Listing {
                     dirs: string_list(folder.get("dirs")),
@@ -420,10 +507,16 @@ impl Cache {
                         .and_then(toml::Value::as_bool)
                         .unwrap_or(false),
                 },
-                complete: folder
-                    .get("complete")
+                complete,
+                files_complete: folder
+                    .get("files_complete")
                     .and_then(toml::Value::as_bool)
-                    .unwrap_or(false),
+                    .unwrap_or(complete),
+                dirs_seq: folder
+                    .get("dirs_seq")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|value| u64::try_from(value).ok())
+                    .unwrap_or(0),
                 checked,
                 seq: 0,
             };
@@ -476,6 +569,14 @@ impl Cache {
             );
             folder.insert("complete".into(), toml::Value::Boolean(entry.complete));
             folder.insert(
+                "files_complete".into(),
+                toml::Value::Boolean(entry.files_complete),
+            );
+            folder.insert(
+                "dirs_seq".into(),
+                toml::Value::Integer(i64::try_from(entry.dirs_seq).unwrap_or(i64::MAX)),
+            );
+            folder.insert(
                 "detailed".into(),
                 toml::Value::Boolean(entry.listing.detailed),
             );
@@ -506,6 +607,21 @@ impl Cache {
         );
         Ok(())
     }
+}
+
+fn union_names(old: &[String], new: &[String]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut names = Vec::with_capacity(old.len() + new.len());
+    for name in old.iter().chain(new) {
+        if seen.insert(name.to_lowercase()) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+fn union_files(old: &[String], new: &[String]) -> Vec<String> {
+    union_names(old, new)
 }
 
 fn union(old: &Listing, new: &Listing) -> Listing {
@@ -693,8 +809,22 @@ mod tests {
         let mut cache = Cache::default();
         let k = key("root", "repo");
 
-        cache.put_partial(k.clone(), listing(&["a.txt"], &["one"]), NOW, 1);
-        cache.put_partial(k.clone(), listing(&["b.txt", "A.TXT"], &["two"]), NOW, 2);
+        cache.put_partial(
+            k.clone(),
+            listing(&["a.txt"], &["one"]),
+            NOW,
+            1,
+            None,
+            false,
+        );
+        cache.put_partial(
+            k.clone(),
+            listing(&["b.txt", "A.TXT"], &["two"]),
+            NOW,
+            2,
+            None,
+            false,
+        );
 
         let entry = cache.get(&k).expect("the partial entry was stored");
         assert!(!entry.complete);
@@ -707,7 +837,14 @@ mod tests {
         let mut cache = Cache::default();
         let k = key("root", "repo");
 
-        cache.put_partial(k.clone(), listing(&["gone.txt"], &["Old"]), NOW, 1);
+        cache.put_partial(
+            k.clone(),
+            listing(&["gone.txt"], &["Old"]),
+            NOW,
+            1,
+            None,
+            false,
+        );
         cache.put_complete(k.clone(), listing(&["kept.txt"], &["New"]), NOW, 2, None);
 
         let entry = cache.get(&k).expect("the entry was stored");
@@ -717,16 +854,316 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_scan_does_not_downgrade_a_complete_listing() {
+    fn a_partial_scan_keeps_a_complete_listings_names_and_marks_it_incomplete() {
         let mut cache = Cache::default();
         let k = key("root", "repo");
 
         cache.put_complete(k.clone(), listing(&["kept.txt"], &[]), NOW, 2, None);
-        cache.put_partial(k.clone(), listing(&["extra.txt"], &[]), NOW, 3);
+        cache.put_partial(k.clone(), listing(&["extra.txt"], &[]), NOW, 3, None, false);
 
         let entry = cache.get(&k).expect("the entry was stored");
+        assert!(
+            !entry.complete,
+            "a stopped scan did not verify the folder list"
+        );
+        assert_eq!(entry.listing.files, vec!["kept.txt", "extra.txt"]);
+    }
+
+    #[test]
+    fn a_stopped_files_only_read_keeps_a_complete_entry_complete() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_complete(k.clone(), listing(&["kept.txt"], &["sub"]), NOW, 2, None);
+        let stored = cache.put_partial(
+            k.clone(),
+            listing(&["new.txt"], &[]),
+            NOW + 1,
+            3,
+            None,
+            true,
+        );
+
+        assert!(!stored, "a files-only read never verifies the folder list");
+        let entry = cache.get(&k).expect("the complete entry stays");
         assert!(entry.complete);
         assert_eq!(entry.listing.files, vec!["kept.txt"]);
+        assert_eq!(entry.listing.dirs, vec!["sub"]);
+    }
+
+    #[test]
+    fn a_newer_files_only_read_does_not_block_an_older_complete_scan() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache
+            .put_files(k.clone(), listing(&["new.txt"], &[]), NOW + 1, 6)
+            .expect("the files-only read was stored");
+        let stored = cache.put_complete(
+            k.clone(),
+            listing(&["old.txt"], &["server"]),
+            NOW + 2,
+            5,
+            None,
+        );
+
+        assert!(stored, "the full scan's folder list must still be kept");
+        let entry = cache.get(&k).expect("the entry was merged");
+        assert!(entry.complete);
+        assert_eq!(
+            entry.listing.files,
+            vec!["new.txt"],
+            "the newer files-only read wins for files"
+        );
+        assert_eq!(
+            entry.listing.dirs,
+            vec!["server"],
+            "the full scan supplies the folders"
+        );
+        assert_eq!(entry.seq, 6, "a third, older scan must still be refused");
+        assert_eq!(entry.dirs_seq, 5, "the full scan verified the folders");
+    }
+
+    #[test]
+    fn a_merged_partial_read_is_checked_again_for_details() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        let mut partial = listing(&["partial.txt"], &[]);
+        partial.detailed = true;
+
+        cache.put_partial(k.clone(), partial, NOW, 6, None, true);
+        cache.put_complete(
+            k.clone(),
+            listing(&["full.txt"], &["dir"]),
+            NOW + 1,
+            5,
+            None,
+        );
+
+        let entry = cache.get(&k).expect("the entry was merged");
+        assert!(entry.complete);
+        assert!(
+            !entry.listing.detailed,
+            "a stopped read did not see every file's details"
+        );
+    }
+
+    #[test]
+    fn a_files_only_read_does_not_advance_the_folder_generation() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_complete(k.clone(), listing(&["one.txt"], &["old"]), NOW, 1, None);
+        cache
+            .put_files(k.clone(), listing(&["two.txt"], &[]), NOW + 1, 3)
+            .expect("the files-only read was stored");
+        let stored = cache.put_complete(
+            k.clone(),
+            listing(&["three.txt"], &["new"]),
+            NOW + 2,
+            2,
+            None,
+        );
+
+        assert!(
+            stored,
+            "the full scan is newer than the folder list it replaces"
+        );
+        let entry = cache.get(&k).expect("the entry was merged");
+        assert!(entry.complete);
+        assert_eq!(entry.listing.dirs, vec!["new"]);
+        assert_eq!(
+            entry.listing.files,
+            vec!["two.txt"],
+            "the newer files-only read still owns the file list"
+        );
+        assert_eq!(entry.dirs_seq, 2);
+    }
+
+    #[test]
+    fn an_older_partial_scan_does_not_demote_a_newer_complete_entry() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        cache.put_complete(k.clone(), listing(&["kept.txt"], &["sub"]), NOW, 5, None);
+
+        let stored = cache.put_partial(
+            k.clone(),
+            listing(&["old.txt"], &["old"]),
+            NOW + 1,
+            4,
+            None,
+            false,
+        );
+
+        assert!(!stored, "an older stopped scan cannot replace a newer read");
+        let entry = cache.get(&k).expect("the newer entry stays");
+        assert!(entry.complete);
+        assert_eq!(entry.listing.files, vec!["kept.txt"]);
+        assert_eq!(entry.listing.dirs, vec!["sub"]);
+        assert_eq!(entry.checked, NOW);
+        assert_eq!(entry.seq, 5);
+    }
+
+    #[test]
+    fn an_older_partial_scan_does_not_replace_a_newer_partial_entry() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        cache.put_partial(
+            k.clone(),
+            listing(&["new.txt"], &["new"]),
+            NOW,
+            5,
+            None,
+            false,
+        );
+
+        let stored = cache.put_partial(
+            k.clone(),
+            listing(&["old.txt"], &["old"]),
+            NOW + 1,
+            4,
+            None,
+            false,
+        );
+
+        assert!(!stored);
+        let entry = cache.get(&k).expect("the newer entry stays");
+        assert_eq!(entry.listing.files, vec!["new.txt"]);
+        assert_eq!(entry.listing.dirs, vec!["new"]);
+        assert_eq!(entry.checked, NOW);
+        assert_eq!(entry.seq, 5);
+    }
+
+    #[test]
+    fn an_older_full_scan_cannot_undo_a_newer_folder_verification() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_complete(k.clone(), listing(&["ten.txt"], &["v10"]), NOW, 10, None);
+        cache.put_partial(
+            k.clone(),
+            listing(&["partial.txt"], &["partial"]),
+            NOW + 1,
+            12,
+            None,
+            false,
+        );
+        let stored = cache.put_complete(
+            k.clone(),
+            listing(&["eight.txt"], &["v8"]),
+            NOW + 2,
+            8,
+            None,
+        );
+
+        assert!(
+            !stored,
+            "a full scan older than the verified folder list cannot add names back"
+        );
+        let entry = cache.get(&k).expect("the newer entry stays");
+        assert!(!entry.complete);
+        assert_eq!(entry.dirs_seq, 10, "the newer verified generation stays");
+        assert_eq!(entry.listing.dirs, vec!["v10", "partial"]);
+        assert_eq!(entry.checked, NOW + 1);
+    }
+
+    #[test]
+    fn a_newer_partial_files_only_read_keeps_the_full_scans_files() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_partial(
+            k.clone(),
+            listing(&["partial.txt"], &[]),
+            NOW,
+            6,
+            None,
+            true,
+        );
+        let stored = cache.put_complete(
+            k.clone(),
+            listing(&["full.txt"], &["dir"]),
+            NOW + 1,
+            5,
+            None,
+        );
+
+        assert!(stored);
+        let entry = cache.get(&k).expect("the entry was merged");
+        assert!(entry.complete);
+        assert!(entry.files_complete);
+        assert_eq!(entry.listing.dirs, vec!["dir"]);
+        assert_eq!(
+            entry.listing.files,
+            vec!["partial.txt", "full.txt"],
+            "a stopped files-only read cannot hide files the full scan saw"
+        );
+        assert_eq!(entry.dirs_seq, 5);
+    }
+
+    #[test]
+    fn a_large_partial_scan_keeps_its_root() {
+        let mut cache = Cache::with_limits(1_000, 3);
+        let root = key("root", "repo");
+        cache.put_partial(
+            root.clone(),
+            listing(&["top.txt"], &["first"]),
+            NOW,
+            1,
+            Some(&root),
+            false,
+        );
+
+        for n in 0..6 {
+            cache.put_partial(
+                key("root", &format!("repo/child{n}")),
+                listing(&["file.txt"], &[]),
+                NOW,
+                1,
+                Some(&root),
+                false,
+            );
+        }
+
+        assert!(
+            cache.get(&root).is_some(),
+            "the folder being scanned stays while its children fill the cache"
+        );
+    }
+
+    #[test]
+    fn touching_ancestors_keeps_them_alive() {
+        let mut cache = Cache::with_limits(1_000, 3);
+        let parent = key("root", "sampleproj/docs");
+        let child = key("root", "sampleproj/docs/sub");
+
+        cache.put_complete(parent.clone(), listing(&["a.txt"], &[]), NOW, 1, None);
+        cache.put_complete(child.clone(), listing(&["b.txt"], &[]), NOW, 1, None);
+        cache.put_complete(
+            key("root", "sampleproj/other"),
+            listing(&["c.txt"], &[]),
+            NOW,
+            1,
+            None,
+        );
+
+        cache.touch_ancestors("root", "sampleproj/docs/sub");
+        cache.put_complete(
+            key("root", "sampleproj/last"),
+            listing(&["d.txt"], &[]),
+            NOW,
+            1,
+            None,
+        );
+
+        assert!(
+            cache.get(&parent).is_some(),
+            "the parent of the scanned folder was moved out of the eviction path"
+        );
+        assert!(
+            cache.get(&child).is_none(),
+            "the least recently used entry left"
+        );
     }
 
     #[test]
@@ -752,7 +1189,14 @@ mod tests {
         let mut cache = Cache::default();
         let k = key("root", "repo");
 
-        cache.put_partial(k.clone(), listing(&["old.txt"], &["sub"]), NOW, 1);
+        cache.put_partial(
+            k.clone(),
+            listing(&["old.txt"], &["sub"]),
+            NOW,
+            1,
+            None,
+            false,
+        );
         let entry = cache
             .put_files(k.clone(), listing(&["new.txt"], &[]), NOW + 1, 2)
             .expect("the files were stored");
@@ -933,8 +1377,10 @@ mod tests {
             .expect("the folder was saved");
 
         assert!(entry.complete);
+        assert!(entry.files_complete);
         assert_eq!(entry.listing.files, vec!["说明.txt"]);
         assert_eq!(entry.listing.dirs, vec!["database", "sub"]);
+        assert_eq!(entry.dirs_seq, 1);
         assert!(!loaded.is_dirty());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -996,6 +1442,8 @@ mod tests {
             listing(&["a.txt"], &["docs"]),
             NOW,
             1,
+            None,
+            false,
         );
         cache.save(&path).expect("the cache is written");
 
@@ -1019,6 +1467,14 @@ mod tests {
         assert_eq!(
             folder.get("complete").and_then(toml::Value::as_bool),
             Some(false)
+        );
+        assert_eq!(
+            folder.get("files_complete").and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            folder.get("dirs_seq").and_then(toml::Value::as_integer),
+            Some(0)
         );
         assert_eq!(
             folder.get("checked").and_then(toml::Value::as_integer),
