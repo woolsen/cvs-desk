@@ -2675,13 +2675,14 @@ mod tests {
     fn a_normal_author_name_is_not_cut_short() {
         let mut state = sample();
         let index = index_of(&state, "1.4");
-        state.history.revisions[index].author = "hongmeihuang".into();
+        // Long enough to fail the old ten-cell cut, built from the sample author.
+        state.history.revisions[index].author = "ann".repeat(4);
         state.selected = Some(index);
 
         let texts = list_lines(&mut state);
 
         assert!(
-            texts.iter().any(|(text, _, _)| text == "hongmeihuang"),
+            texts.iter().any(|(text, _, _)| text == "annannannann"),
             "the author column must show the whole name: {texts:?}"
         );
     }
@@ -2690,14 +2691,14 @@ mod tests {
     fn a_very_long_author_name_is_elided_before_the_message() {
         let mut state = sample();
         let index = index_of(&state, "1.4");
-        state.history.revisions[index].author = "a".repeat(60);
+        state.history.revisions[index].author = "ann".repeat(20);
         state.history.revisions[index].message = "Short message".into();
         state.selected = Some(index);
 
         let texts = list_lines(&mut state);
         let author = texts
             .iter()
-            .find(|(text, _, _)| text.starts_with("aaaa"))
+            .find(|(text, _, _)| text.starts_with("annann"))
             .expect("the row paints its author");
         let message = texts
             .iter()
@@ -3011,12 +3012,12 @@ mod tests {
         let mut state = sample();
         let index = index_of(&state, "1.4");
         state.history.revisions[index].tags =
-            vec!["BSC_GK602526_1_CHENSHAOYU_ABCDEFGHIJKLMNOP".into()];
+            vec!["sample_release_candidate_tag_2026_11_30".into()];
         let texts = list_lines(&mut state);
 
         let tag = texts
             .iter()
-            .find(|(text, _, _)| text.starts_with("BSC_GK602526"))
+            .find(|(text, _, _)| text.starts_with("sample_release"))
             .expect("the row paints its tag");
         let message = line_rect(&texts, "Add the sample project");
 
