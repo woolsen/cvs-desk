@@ -113,11 +113,11 @@ impl Folder {
         true
     }
 
-    fn finish(self) -> Listing {
+    fn listing(&self) -> Listing {
         Listing {
-            dirs: self.dirs.into_iter().collect(),
-            files: self.files.into_iter().collect(),
-            details: self.details.into_values().collect(),
+            dirs: self.dirs.iter().cloned().collect(),
+            files: self.files.iter().cloned().collect(),
+            details: self.details.values().cloned().collect(),
             detailed: false,
         }
     }
@@ -329,21 +329,26 @@ impl Parser {
         }
     }
 
-    /// The complete scan seen so far: the requested folder and every folder below it.
-    pub fn finish(mut self) -> Scan {
-        self.flush_pending();
-        let detailed = self.detailed;
+    /// Everything found so far, without consuming the parser. Used when a scan is left
+    /// running in the background so its names can be cached before the reply ends.
+    pub fn snapshot(&self) -> Scan {
         let mut scan = Scan::default();
-        for (path, folder) in self.folders {
-            let mut listing = folder.finish();
-            listing.detailed = detailed;
+        for (path, folder) in &self.folders {
+            let mut listing = folder.listing();
+            listing.detailed = self.detailed;
             if path.is_empty() {
                 scan.listing = listing;
             } else {
-                scan.folders.push((path, listing));
+                scan.folders.push((path.clone(), listing));
             }
         }
         scan
+    }
+
+    /// The complete scan seen so far: the requested folder and every folder below it.
+    pub fn finish(mut self) -> Scan {
+        self.flush_pending();
+        self.snapshot()
     }
 }
 
@@ -797,6 +802,38 @@ mod tests {
         let scan = parser.finish();
         assert_eq!(scan.listing.files, vec!["a.txt", "b.txt"]);
         assert_eq!(scan.listing.dirs, vec!["sub"]);
+    }
+
+    #[test]
+    fn a_snapshot_has_the_names_found_so_far() {
+        let mut parser = Parser::new("sampleproj/docs", "/srv/cvs/project");
+        for line in [
+            "cvs rlog: Logging sampleproj/docs",
+            "cvs rlog: Logging sampleproj/docs/sub",
+            "/srv/cvs/project/sampleproj/docs/a.txt,v",
+        ] {
+            parser.push(line);
+        }
+
+        let scan = parser.snapshot();
+
+        assert_eq!(scan.listing.dirs, vec!["sub"]);
+        assert_eq!(scan.listing.files, vec!["a.txt"]);
+        assert_eq!(folder(&scan, "sub"), &Listing::default());
+    }
+
+    #[test]
+    fn a_snapshot_does_not_consume_the_parser() {
+        let mut parser = Parser::new("sampleproj/docs", "/srv/cvs/project");
+        parser.push("/srv/cvs/project/sampleproj/docs/a.txt,v");
+        let first = parser.snapshot();
+
+        parser.push("/srv/cvs/project/sampleproj/docs/b.txt,v");
+        let second = parser.snapshot();
+
+        assert_eq!(first.listing.files, vec!["a.txt"]);
+        assert_eq!(second.listing.files, vec!["a.txt", "b.txt"]);
+        assert_eq!(parser.finish().listing.files, vec!["a.txt", "b.txt"]);
     }
 
     #[test]
