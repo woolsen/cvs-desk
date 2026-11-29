@@ -31,7 +31,7 @@ impl App {
                             .weak(),
                     )
                     .on_hover_text(
-                        "Repository names are read with rlog -R and kept for reuse; Refresh server list asks again.",
+                        "Repository names are read with rlog -R -l and kept for reuse; Refresh server list reads the whole subtree.",
                     );
                     if self.remote_state == RemoteState::Loading
                         && ui

@@ -111,8 +111,9 @@ handshake, `noop`, `checkout` (text CRLF, `-kb` bytes, UTC entries), and `-d`.
 
 - The window calls `engine::run` in this process; it never starts another `cvs` program.
   Roots this client refuses, such as `:sspi:` and `:local:`, are reported as unsupported.
-- The server file list (`rlog -R -l`) runs on its own worker through the same engine, so it
-  neither takes the one command slot nor prints into the console.
+- The server file list (`rlog -R -l`, or `rlog -R` for Refresh) runs on its own worker
+  through the same engine, so it neither takes the one command slot nor prints into the
+  console.
 - The `P_UseAltCvs` and `P_WhichCvs` settings are not read or written; there is no external
   cvs option in the window.
 - `update -n` works with this client, so Query Update needs no change.

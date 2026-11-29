@@ -746,7 +746,7 @@ impl App {
         };
         let cache_note = self.remote_cache_note();
         let server_hint = if cache_note.is_empty() {
-            "Names the server has in this folder that this checkout does not. Read with rlog -R for this folder only.".to_string()
+            "Names the server has in this folder that this checkout does not. Read with rlog -R -l for this folder only; Refresh reads the whole subtree.".to_string()
         } else {
             format!("Names the server has in this folder that this checkout does not. {cache_note}")
         };

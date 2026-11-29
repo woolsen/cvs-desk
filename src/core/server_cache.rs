@@ -27,7 +27,8 @@ const FILE_NAME: &str = "server-names.toml";
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub listing: Listing,
-    /// True when the scan walked the whole folder. A partial listing only adds names.
+    /// True when a scan has walked the folder and its subfolders, so its folder list is
+    /// known. A later files-only read keeps this flag and the folders it already found.
     pub complete: bool,
     /// When the server was read, in Unix seconds.
     pub checked: u64,
@@ -218,6 +219,42 @@ impl Cache {
             None,
         );
         true
+    }
+
+    /// Keep the files of a folder read that did not look below it. The folders already
+    /// known stay, and a folder whose folders were read before stays complete. Returns the
+    /// entry now stored, or `None` when a newer scan already answered or the budget is
+    /// exceeded.
+    pub fn put_files(
+        &mut self,
+        key: String,
+        files: Vec<String>,
+        checked: u64,
+        seq: u64,
+    ) -> Option<Arc<Entry>> {
+        let old = self.entries.get(&key).cloned();
+        if old.as_ref().is_some_and(|entry| entry.seq > seq) {
+            return None;
+        }
+        let (dirs, complete) = match &old {
+            Some(entry) => (entry.listing.dirs.clone(), entry.complete),
+            None => (Vec::new(), false),
+        };
+        let listing = Listing { files, dirs };
+        if Self::count(&listing) > self.max_names {
+            return None;
+        }
+        self.store(
+            key.clone(),
+            Entry {
+                listing,
+                complete,
+                checked,
+                seq,
+            },
+            Some(&key),
+        );
+        self.entries.get(&key).cloned()
     }
 
     pub fn remove(&mut self, key: &str) -> bool {
@@ -602,6 +639,53 @@ mod tests {
         let entry = cache.get(&k).expect("the entry was stored");
         assert!(entry.complete);
         assert_eq!(entry.listing.files, vec!["kept.txt"]);
+    }
+
+    #[test]
+    fn a_file_only_scan_keeps_the_folders_a_complete_entry_knew() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_complete(k.clone(), listing(&["old.txt"], &["sub"]), NOW, 1, None);
+        let entry = cache
+            .put_files(k.clone(), vec!["new.txt".to_string()], NOW + 1, 2)
+            .expect("the files were stored");
+
+        assert!(
+            entry.complete,
+            "the folders were read before and are still known"
+        );
+        assert_eq!(entry.listing.files, vec!["new.txt"]);
+        assert_eq!(entry.listing.dirs, vec!["sub"]);
+    }
+
+    #[test]
+    fn a_file_only_scan_keeps_a_partial_entry_partial_and_keeps_its_folders() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_partial(k.clone(), listing(&["old.txt"], &["sub"]), NOW, 1);
+        let entry = cache
+            .put_files(k.clone(), vec!["new.txt".to_string()], NOW + 1, 2)
+            .expect("the files were stored");
+
+        assert!(!entry.complete);
+        assert_eq!(entry.listing.files, vec!["new.txt"]);
+        assert_eq!(entry.listing.dirs, vec!["sub"]);
+    }
+
+    #[test]
+    fn a_file_only_scan_does_not_replace_a_newer_result() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        cache.put_complete(k.clone(), listing(&["new.txt"], &[]), NOW, 5, None);
+        assert!(cache
+            .put_files(k.clone(), vec!["old.txt".to_string()], NOW, 4)
+            .is_none());
+
+        let entry = cache.get(&k).expect("the entry was stored");
+        assert_eq!(entry.listing.files, vec!["new.txt"]);
     }
 
     #[test]
