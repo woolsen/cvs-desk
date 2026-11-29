@@ -280,18 +280,6 @@ impl App {
                     });
                 });
 
-                ui.menu_button("Tag", |ui| {
-                    if !in_project {
-                        project_hint(ui);
-                    }
-                    ui.add_enabled_ui(in_project, |ui| {
-                        if ui.button("Tags…").clicked() {
-                            self.open_tags();
-                            ui.close();
-                        }
-                    });
-                });
-
                 ui.menu_button("Tools", |ui| {
                     let login = ui
                         .add_enabled(!self.runner.running, egui::Button::new("Login…"))
