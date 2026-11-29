@@ -49,7 +49,6 @@ static GPU_ERRORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum OutputKind {
     Console,
-    State,
     Status,
     Annotate,
     Editors,
@@ -69,7 +68,6 @@ impl OutputKind {
     fn title(self) -> &'static str {
         match self {
             OutputKind::Console => "Console",
-            OutputKind::State => "File states",
             OutputKind::Status => "Status",
             OutputKind::Annotate => "Annotate",
             OutputKind::Editors => "Editors & Watchers",
@@ -193,8 +191,6 @@ pub(crate) struct App {
     order_dirty: bool,
     /// The per-state counts shown in the status bar, computed when the rows change.
     counts: Vec<(State, usize)>,
-    /// The File states sheet is only formatted when that pane is actually shown.
-    state_dirty: bool,
     runner: Runner,
     rx: Option<Receiver<Msg>>,
     /// The number of the last command started, so its log lines can be put in order, and
@@ -292,7 +288,6 @@ pub(crate) struct App {
     /// Set when the user stops a running command, so its killed exit code is not
     /// reported as an error.
     stop_requested: bool,
-    state_sheet: String,
     /// The photograph a development build was asked to take.
     #[cfg(debug_assertions)]
     shot: Option<ShotJob>,
@@ -437,7 +432,6 @@ impl App {
             order: Vec::new(),
             order_dirty: true,
             counts: Vec::new(),
-            state_dirty: true,
             runner: Runner::default(),
             rx: None,
             cmd_seq: 0,
@@ -486,7 +480,6 @@ impl App {
             update: None,
             status: String::new(),
             stop_requested: false,
-            state_sheet: String::new(),
             #[cfg(debug_assertions)]
             shot: dev.shot.clone().map(|p| ShotJob {
                 path: PathBuf::from(p),
@@ -594,8 +587,6 @@ impl App {
         self.order.clear();
         self.order_dirty = true;
         self.counts.clear();
-        self.state_sheet.clear();
-        self.state_dirty = true;
         self.status = "Reading folder…".into();
         self.read_folder(false);
     }
@@ -725,7 +716,7 @@ impl App {
     }
 
     /// Put a folder read on screen. The one place rows, notes and counts are replaced, so
-    /// the cached display order and the File states sheet are invalidated together.
+    /// the cached display order and the status counts are invalidated together.
     fn install_loaded(&mut self, loaded: entries::Loaded) {
         self.loading = None;
         self.rows = loaded.rows;
@@ -736,7 +727,6 @@ impl App {
         self.sticky = loaded.sticky;
         self.partial_checkout = loaded.partial_checkout;
         self.order_dirty = true;
-        self.state_dirty = true;
         self.counts = self.count_states();
         for n in &self.notes {
             if !self.runner.lines.iter().any(|l| l == n) {

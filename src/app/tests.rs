@@ -67,7 +67,6 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         order: Vec::new(),
         order_dirty: true,
         counts: Vec::new(),
-        state_dirty: true,
         runner: Runner::default(),
         rx: None,
         cmd_seq: 0,
@@ -116,7 +115,6 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         update: None,
         status: String::new(),
         stop_requested: false,
-        state_sheet: String::new(),
         #[cfg(debug_assertions)]
         shot: None,
     }
@@ -217,24 +215,6 @@ fn a_requested_stop_is_not_an_error() {
     }
     assert!(!stop_requested);
     assert_eq!(lines, vec!["Stopped.".to_string()]);
-}
-
-#[test]
-fn loading_a_folder_leaves_the_state_sheet_until_it_is_shown() {
-    let mut app = app_with_rows(Vec::new());
-    app.apply_loaded(loaded(vec![row("a.txt", false)]));
-    assert!(
-        app.state_sheet.is_empty(),
-        "loading a folder must not format the whole sheet"
-    );
-    assert!(app.state_dirty);
-    app.refresh_state_sheet();
-    assert!(!app.state_dirty);
-    assert!(app.state_sheet.contains("Folder"));
-    assert!(
-        !app.state_sheet.contains("a.txt"),
-        "the sheet sums the states up; the list shows the files"
-    );
 }
 
 #[test]
@@ -928,28 +908,6 @@ fn a_disabled_remote_listing_stays_off() {
     let mut app = app_with_rows(vec![row("a.txt", false)]);
     app.start_remote_listing();
     assert_eq!(app.remote_state, RemoteState::Off);
-}
-
-#[test]
-fn the_state_sheet_counts_only_rows_from_the_working_copy() {
-    let mut same = row("a.txt", false);
-    same.state = State::Unchanged;
-    let mut app = app_with_rows(vec![same]);
-    app.apply_remote_listing(Listing {
-        files: vec!["b.txt".to_string()],
-        dirs: vec!["more".to_string()],
-        ..Default::default()
-    });
-
-    let sheet = app.build_state_sheet();
-    let files = sheet
-        .lines()
-        .find(|line| line.starts_with("Files"))
-        .unwrap();
-    assert!(
-        files.ends_with(": 1"),
-        "remote rows are not local files: {files}"
-    );
 }
 
 #[test]

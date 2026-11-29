@@ -1,4 +1,4 @@
-//! The bottom output pane: console, file states, log, diff and the rest.
+//! The bottom output pane: console, status, annotate and editors.
 
 use egui::text::{CCursor, CCursorRange};
 
@@ -17,9 +17,6 @@ enum OutputMenuAction {
 impl App {
     pub(super) fn ui_output(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if self.output == OutputKind::State && self.state_dirty && self.loading.is_none() {
-            self.refresh_state_sheet();
-        }
         let mut stop_clicked = false;
         egui::Panel::bottom("output")
             .resizable(true)
@@ -30,7 +27,6 @@ impl App {
                     .horizontal(|ui| {
                         for k in [
                             OutputKind::Console,
-                            OutputKind::State,
                             OutputKind::Status,
                             OutputKind::Annotate,
                             OutputKind::Editors,
@@ -42,9 +38,6 @@ impl App {
                                     self.output_selection = None;
                                 }
                                 self.output = k;
-                                if k == OutputKind::State && self.state_dirty && self.loading.is_none() {
-                                    self.refresh_state_sheet();
-                                }
                             }
                         }
                         let text = self.output_text();
@@ -228,13 +221,6 @@ impl App {
     pub(super) fn output_text(&self) -> String {
         match self.output {
             OutputKind::Console => self.runner.lines.join("\n"),
-            OutputKind::State => {
-                if self.loading.is_some() {
-                    "Reading folder…".to_string()
-                } else {
-                    self.state_sheet.clone()
-                }
-            }
             _ => {
                 if self.runner.running && self.running_kind == Some(self.output) {
                     self.pending.join("\n")
@@ -654,21 +640,15 @@ mod tests {
     }
 
     #[test]
-    fn the_pane_tabs_are_the_five_that_still_receive_output() {
+    fn the_pane_tabs_are_the_four_that_still_receive_output() {
         let ctx = egui::Context::default();
         let mut app = app_with_rows(Vec::new());
         let frame = run_pane(&ctx, &mut app, Vec::new());
 
-        for label in [
-            "Console",
-            "File states",
-            "Status",
-            "Annotate",
-            "Editors & Watchers",
-        ] {
+        for label in ["Console", "Status", "Annotate", "Editors & Watchers"] {
             assert!(has_text(&frame, label), "the tab bar is missing {label}");
         }
-        for gone in ["Log", "Diff", "Repository History"] {
+        for gone in ["Log", "Diff", "Repository History", "File states"] {
             assert!(!has_text(&frame, gone), "the tab bar still shows {gone}");
         }
     }

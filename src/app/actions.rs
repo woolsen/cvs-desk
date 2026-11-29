@@ -1031,9 +1031,8 @@ impl App {
                     .iter()
                     .any(|l| l.contains("No such file") || l.contains("not installed"));
             if bad {
-                // CVS is probably not installed; say what the window is showing instead.
-                self.output = OutputKind::State;
-                self.refresh_state_sheet();
+                // CVS is probably not installed; the console holds the reason it printed.
+                self.output = OutputKind::Console;
             }
             log::info!(
                 target: "cvsdesk::command",
@@ -1399,7 +1398,6 @@ impl App {
         self.order.clear();
         self.order_dirty = true;
         self.counts = self.count_states();
-        self.state_dirty = true;
         self.status = format!(
             "{} file(s) in this folder",
             self.rows.iter().filter(|row| !row.is_dir).count()

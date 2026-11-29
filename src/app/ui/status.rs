@@ -4,6 +4,16 @@ use crate::app::{App, RemoteState};
 
 use super::state_color;
 
+/// The status bar's root label shows the CVSROOT; its tooltip also names the repository
+/// folder inside it, which no other part of the window shows.
+fn root_hover(root: &str, repository: &str) -> String {
+    if repository.trim().is_empty() {
+        format!("CVSROOT: {root}")
+    } else {
+        format!("CVSROOT: {root}\nRepository: {repository}")
+    }
+}
+
 impl App {
     pub(super) fn ui_status_bar(&mut self, ui: &mut egui::Ui) {
         // The status bar is drawn before the central panel, so it must make the view
@@ -66,8 +76,9 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.root.is_empty() {
+                        let hover = root_hover(&self.root, &self.repository);
                         ui.add(egui::Label::new(egui::RichText::new(&self.root).weak()).truncate())
-                            .on_hover_text(&self.root);
+                            .on_hover_text(hover);
                     } else if self.loading.is_none() {
                         ui.label(egui::RichText::new("Not a CVS working copy").weak());
                     }
@@ -77,5 +88,22 @@ impl App {
         if stop_remote {
             self.stop_remote_listing();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::root_hover;
+
+    #[test]
+    fn the_root_tooltip_names_the_repository_when_there_is_one() {
+        assert_eq!(
+            root_hover(":pserver:ann@host:/repo", ""),
+            "CVSROOT: :pserver:ann@host:/repo"
+        );
+        assert_eq!(
+            root_hover(":pserver:ann@host:/repo", "sampleproj/scripts"),
+            "CVSROOT: :pserver:ann@host:/repo\nRepository: sampleproj/scripts"
+        );
     }
 }

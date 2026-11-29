@@ -1,4 +1,4 @@
-//! The file list's view model: filters, sort order, selection and the state sheet.
+//! The file list's view model: filters, sort order and selection.
 
 use std::cmp::Ordering;
 use std::path::Path;
@@ -425,71 +425,6 @@ impl App {
         order.sort_by(|a, b| compare_rows(key, ascending, &rows[*a], &rows[*b]));
         self.order = order;
         self.order_dirty = false;
-    }
-
-    pub(super) fn build_state_sheet(&self) -> String {
-        let mut out = String::new();
-        out.push_str(&format!("Folder         : {}\n", self.dir.display()));
-        out.push_str(&format!(
-            "CVSROOT        : {}\n",
-            if self.root.is_empty() {
-                "(none - not a project folder)"
-            } else {
-                &self.root
-            }
-        ));
-        out.push_str(&format!(
-            "Repository     : {}\n",
-            if self.repository.is_empty() {
-                "(unknown)"
-            } else {
-                &self.repository
-            }
-        ));
-        out.push_str(&format!("Checked        : {}\n\n", entries::now_text()));
-        // A folder with 20,000 files must produce the same short sheet as an empty one:
-        // the list already shows each row, so this sheet only counts them.
-        let files = self
-            .rows
-            .iter()
-            .filter(|r| !r.is_dir && r.origin == Origin::Local)
-            .count();
-        out.push_str(&format!("{:<21}: {}\n", "Files", files));
-        for state in [
-            State::Unchanged,
-            State::Modified,
-            State::Added,
-            State::Removed,
-            State::NeedsPatch,
-            State::Conflict,
-            State::Missing,
-            State::Unknown,
-        ] {
-            let count = self
-                .rows
-                .iter()
-                .filter(|r| !r.is_dir && r.origin == Origin::Local && r.state == state)
-                .count();
-            out.push_str(&format!("  {:<20}: {}\n", state.label(), count));
-        }
-        out.push_str("\nEvery file's state is in the list above; this sheet only counts them.\n");
-        out.push_str("\nHow each state is decided:\n");
-        out.push_str("  Up-to-date          file time equals the time recorded in CVS/Entries\n");
-        out.push_str("  Locally Modified    the two times differ\n");
-        out.push_str("  Locally Added       revision recorded as 0 (added, never committed)\n");
-        out.push_str("  Locally Removed     revision recorded as -1\n");
-        out.push_str("  Needs Patch         the recorded date begins with '/' (already patched)\n");
-        out.push_str("  Unresolved Conflict the recorded date says 'Result of merge'\n");
-        out.push_str("  Missing locally     CVS/Entries names a file that is not on disk\n");
-        out.push_str("  Untracked           a file on disk that CVS/Entries does not name\n");
-        out
-    }
-
-    /// Format the File states sheet now. Loading a folder only marks it stale; this runs
-    /// when the pane is shown or when the user asks for a fresh sheet.
-    pub(super) fn refresh_state_sheet(&mut self) {
-        self.state_sheet = self.build_state_sheet();
-        self.state_dirty = false;
     }
 
     /// Counts for the filter menu. Conflicts and Needs Patch share one switch, so their
@@ -1080,65 +1015,6 @@ mod tests {
         assert_eq!(display_name(r"sub\child", true), "child");
         assert_eq!(display_name("plain", true), "plain");
         assert_eq!(display_name(r"C:\work\file", false), r"C:\work\file");
-    }
-
-    #[test]
-    fn the_state_sheet_summarizes_each_state_and_leaves_the_rows_to_the_list() {
-        let mut modified = row("changed.txt", false);
-        modified.state = State::Modified;
-        let mut unchanged = row("same.txt", false);
-        unchanged.state = State::Unchanged;
-        let mut loose = row("loose.txt", false);
-        loose.state = State::Unknown;
-        let app = app_with_rows(vec![modified, unchanged, loose, row("sub", true)]);
-        let sheet = app.build_state_sheet();
-
-        for name in ["changed.txt", "same.txt", "loose.txt", "sub"] {
-            assert!(
-                !sheet.contains(name),
-                "the file list already shows the rows; the sheet must not repeat {name:?}"
-            );
-        }
-        let files = sheet
-            .lines()
-            .find(|line| line.starts_with("Files"))
-            .expect("the sheet gives a file total");
-        assert!(files.ends_with(": 3"), "folders are not files: {files}");
-        for (label, count) in [
-            ("Up-to-date", 1),
-            ("Locally Modified", 1),
-            ("Locally Added", 0),
-            ("Locally Removed", 0),
-            ("Needs Patch", 0),
-            ("Unresolved Conflict", 0),
-            ("Missing locally", 0),
-            ("Untracked", 1),
-        ] {
-            let line = sheet
-                .lines()
-                .find(|line| {
-                    line.trim_start().starts_with(label) && line.ends_with(&format!(": {count}"))
-                })
-                .unwrap_or_else(|| panic!("the sheet has no {label:?} count: {sheet}"));
-            assert!(
-                line.contains(':'),
-                "the count line, not the legend line: {line}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_state_sheet_stays_short_however_many_files_there_are() {
-        let rows: Vec<Row> = (0..20_000)
-            .map(|i| row(&format!("file-{i}.txt"), false))
-            .collect();
-        let app = app_with_rows(rows);
-        let sheet = app.build_state_sheet();
-        assert!(
-            sheet.lines().count() < 40,
-            "the sheet grew to {} lines with the folder; it must not list the files",
-            sheet.lines().count()
-        );
     }
 
     #[test]

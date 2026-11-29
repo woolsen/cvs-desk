@@ -829,7 +829,6 @@ impl App {
             .collect();
         self.anchor = anchor.and_then(|name| self.rows.iter().position(|row| row.name == name));
         self.order_dirty = true;
-        self.state_dirty = true;
         self.counts = self.count_states();
         self.status = format!(
             "{} file(s) in this folder",

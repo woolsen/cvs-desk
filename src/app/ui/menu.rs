@@ -107,11 +107,6 @@ impl App {
                         self.refresh_remote_listing();
                         ui.close();
                     }
-                    if ui.button("File states…").clicked() {
-                        self.refresh_state_sheet();
-                        self.output = OutputKind::State;
-                        ui.close();
-                    }
                     if ui.button("Explore").clicked() {
                         self.explore();
                         ui.close();
