@@ -6,6 +6,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-30
+
 ### Added
 
 - **Help > Check for Updates** reads the latest release from GitHub, downloads the package
@@ -21,6 +23,7 @@ All notable changes to CVS Desk are recorded here. The format follows
   saved names so a removed file cannot come back.
 - Rows that are only on the server show the head revision, keyword mode and recorded time
   the repository reports.
+- The tag browser selects a row and shows the change its tag points at.
 
 ### Changed
 
@@ -34,6 +37,8 @@ All notable changes to CVS Desk are recorded here. The format follows
   password is saved.
 - **Edit** opens a file with the program Windows associates with its type, the way Explorer
   does; a file with no association asks which program to use.
+- File history gives revisions and tags their own columns, shows whole author names, and
+  stacks the selected revision's details under the list.
 - Getting a file that is only on the server writes one placeholder `CVS/Entries` line and
   runs `update`; cvs treats the missing file as lost, checks out the head, and replaces
   the line with the server's revision and keyword mode. The `rlog -h` probe and the
@@ -44,6 +49,7 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 - An `:ext:` root that names a user now passes `-l user` to `CVS_RSH`; previously the
   shell used its own default account.
+- The side-by-side diff no longer draws a note after a file without a final newline.
 
 ### Removed
 
@@ -112,6 +118,7 @@ All notable changes to CVS Desk are recorded here. The format follows
 - GBK and UTF-8 control-file decoding, so Chinese file names work.
 - A generated sample working copy for use without a server.
 
-[Unreleased]: https://github.com/woolsen/cvs-desk/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/woolsen/cvs-desk/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.2
 [0.1.1]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.0
