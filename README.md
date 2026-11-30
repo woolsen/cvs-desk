@@ -94,18 +94,18 @@ published; both ship `cvsdesk.exe`, the standalone `cvs.exe`, the licence notice
 screenshots this file uses. No external CVS is required.
 
 **Installer** — `cvsdesk-*-windows-x64-setup.exe`. Run it and CVS Desk is installed for the
-current account under `%LOCALAPPDATA%\Programs\CVSDesk`, with no administrator prompt. Choose
-**Install for all users** for a copy under `Program Files` that every account can use; that
-choice asks for administrator approval. The setup also offers to put the install folder on
-`PATH`, so a new terminal can run `cvs` directly. Installed copies keep their settings in
-`%APPDATA%\CVSDesk\cvsdesk-settings.toml`, and **Check for Updates** runs the release's setup.
+current account under `%LOCALAPPDATA%\Programs\CVSDesk`; it never asks for administrator
+approval. The setup also offers to put the install folder on `PATH`, so a new terminal can run
+`cvs` directly. Installed copies keep their settings in
+`%APPDATA%\CVSDesk\cvsdesk-settings.toml`, and **Check for Updates** runs the release's setup
+without elevation. On a shared machine each account runs the setup for itself; the portable
+zip below needs no installation at all.
 
 **Portable zip** — `cvsdesk-*-windows-x64.zip`. Extract it anywhere and run `cvsdesk.exe`.
 The folder carries `portable.txt`, so settings stay in `cvsdesk-settings.toml` beside the
 programs and **Check for Updates** replaces the two programs in place.
 
-The build is not code-signed yet, so Windows SmartScreen and the administrator prompt may say
-the publisher is unknown. Each release includes `SHA256SUMS.txt`; compare the hash of the
+The build is not code-signed yet, so Windows SmartScreen may say the publisher is unknown. Each release includes `SHA256SUMS.txt`; compare the hash of the
 file you downloaded with it:
 
 ```text

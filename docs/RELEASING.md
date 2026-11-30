@@ -29,8 +29,8 @@ the setup on the runner; both files are kept as a workflow artifact for seven da
 release is created.
 
 Download the artifact, extract the zip on a clean Windows machine, and run both programs.
-Run the setup too, once as a normal user and once with **Install for all users**. Windows
-Sandbox is enough for these checks.
+Run the setup too, as a normal user; it installs under `%LOCALAPPDATA%\Programs` and needs no
+administrator approval. Windows Sandbox is enough for these checks.
 
 ## Publishing
 
@@ -49,7 +49,7 @@ The workflow:
 4. builds `cvsdesk-vX.Y.Z-windows-x64-setup.exe` with Inno Setup from the same staging
    folder, leaving `portable.txt` out;
 5. writes `SHA256SUMS.txt` with a line for both files;
-6. installs and uninstalls the setup, checking the machine `PATH`, both programs and the
+6. installs and uninstalls the setup, checking the user `PATH`, both programs and the
    settings folder that an uninstall must keep;
 7. creates the GitHub Release with generated notes.
 
@@ -76,18 +76,15 @@ useful downloads, delete the release and the tag, fix the problem, and tag again
 
 ## Signing and installers
 
-The setup is built by `installer\cvsdesk.iss` with Inno Setup 6. It is one package for both
-install modes, the way Git for Windows does it: `PrivilegesRequired=lowest` plus
-`PrivilegesRequiredOverridesAllowed=dialog`, and `DefaultDirName={autopf}\CVSDesk`. A normal
-run installs for the current account; choosing all users elevates and installs under
-`Program Files`. `/ALLUSERS` and `/CURRENTUSER` select the mode for an unattended run, which
-is what **Check for Updates** passes.
+The setup is built by `installer\cvsdesk.iss` with Inno Setup 6. It installs for the account
+that runs it: `PrivilegesRequired=lowest` and `DefaultDirName={userpf}\CVSDesk`, so it never
+asks for administrator approval, and an update runs the same way. A shared machine installs
+the setup per account, or uses the portable zip.
 
-The installer adds `{app}` to the `PATH` of the mode it installed in (system `PATH` for all
-users, the account's `PATH` otherwise), and an uninstall removes only that one entry. An
-existing `cvs.exe` from CVSNT earlier on `PATH` still wins; the entry is appended, not
-prepended.
+The installer adds `{app}` to the account's `PATH`, and an uninstall removes only that one
+entry. An existing `cvs.exe` from CVSNT earlier on `PATH` still wins; the entry is appended,
+not prepended.
 
-The current build is unsigned. Windows SmartScreen and the administrator prompt show an
-unknown publisher. Signing the two programs, the setup and the uninstaller is the next step;
+The current build is unsigned. Windows SmartScreen shows an unknown publisher on the
+downloaded setup. Signing the two programs, the setup and the uninstaller is the next step;
 the installer's structure does not change when it is added.

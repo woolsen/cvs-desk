@@ -8,11 +8,11 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Added
 
-- A Windows installer (`cvsdesk-*-windows-x64-setup.exe`) built with Inno Setup. One package
-  covers both install modes: a normal run installs for the current account under
-  `%LOCALAPPDATA%\Programs\CVSDesk`, and **Install for all users** asks for administrator
-  approval and installs under `Program Files` for every account, like Git for Windows. The
-  setup offers to add the install folder to `PATH`, so a new terminal can run `cvs`.
+- A Windows installer (`cvsdesk-*-windows-x64-setup.exe`) built with Inno Setup. It installs
+  for the current account under `%LOCALAPPDATA%\Programs\CVSDesk` and never asks for
+  administrator approval. The setup offers to add the install folder to the user `PATH`, so a
+  new terminal can run `cvs`. A shared machine installs it per account, or uses the portable
+  zip.
 
 ### Changed
 

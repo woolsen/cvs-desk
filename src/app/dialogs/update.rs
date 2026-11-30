@@ -44,8 +44,7 @@ pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
                 } else {
                     ui.label(
                         "The installer is downloaded from GitHub and checked against its \
-                         SHA-256. CVS Desk closes while it runs, and Windows may ask for \
-                         administrator permission.",
+                         SHA-256. CVS Desk closes while it runs.",
                     );
                 }
             }

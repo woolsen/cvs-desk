@@ -11,7 +11,7 @@ Each rule lives in its own module with its tests beside it.
 | `core/text.rs` | UTF-8 passes through, GBK is recognised, the same text in either encoding comes out equal, and a sequence that cannot be decoded is counted rather than swallowed |
 | `core/entries.rs` | the file-state rule, the 24-character timestamp compare, the day-column rule, and every known date shape |
 | `core/prefs.rs` | the TOML settings round-trip, the old text file still loads, and remembered names stay newest-first without duplicates |
-| `core/layout.rs` | a zip copy keeps its settings beside itself, an installed copy uses `%APPDATA%`, and both install modes are told apart |
+| `core/layout.rs` | a zip copy keeps its settings beside itself, an installed copy uses `%APPDATA%`, and the two are told apart |
 | `core/update.rs` | the release check, the checksum, the archive reader, and the in-place swap |
 | `core/graph.rs` | one node per revision, branches hang off a trunk revision, and one lane per branch |
 | `core/util.rs` | shortening text counts characters, not bytes |

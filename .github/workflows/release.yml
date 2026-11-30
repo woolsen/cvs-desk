@@ -159,14 +159,13 @@ jobs:
         run: |
           $setup = Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "the installer was not built" }
-          $dir = Join-Path $env:ProgramFiles "CVSDesk"
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\CVSDesk"
           $marker = Join-Path $env:APPDATA "CVSDesk\ci-marker.txt"
           New-Item -ItemType Directory -Force (Split-Path $marker) | Out-Null
           Set-Content $marker "settings that an uninstall must keep"
 
           Start-Process -FilePath $setup.FullName -Wait -ArgumentList @(
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
-            "/ALLUSERS", "/TASKS=addtopath"
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/TASKS=addtopath"
           )
 
           $deadline = (Get-Date).AddSeconds(120)
@@ -177,8 +176,8 @@ jobs:
           if (Test-Path (Join-Path $dir "portable.txt")) { throw "the installer must not carry portable.txt" }
           if (-not (Test-Path (Join-Path $dir "cvs.exe"))) { throw "cvs.exe was not installed" }
 
-          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-          if ($machinePath -notlike "*$dir*") { throw "the installer did not add $dir to the machine PATH" }
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($userPath -notlike "*$dir*") { throw "the installer did not add $dir to the user PATH" }
 
           & (Join-Path $dir "cvs.exe") --version
           $versionFile = Join-Path $env:RUNNER_TEMP "installed-cvsdesk-version.txt"
@@ -198,8 +197,8 @@ jobs:
           }
           if (Test-Path (Join-Path $dir "cvsdesk.exe")) { throw "the uninstaller did not finish" }
 
-          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-          if ($machinePath -like "*$dir*") { throw "the uninstaller left $dir on the machine PATH" }
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($userPath -like "*$dir*") { throw "the uninstaller left $dir on the user PATH" }
           if (-not (Test-Path $marker)) { throw "the uninstaller removed the user's settings" }
           Remove-Item $marker -Force
 

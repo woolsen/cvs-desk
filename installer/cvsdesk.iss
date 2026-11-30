@@ -1,9 +1,8 @@
 ; CVS Desk installer.
 ;
-; One package covers both install modes, the way Git for Windows does: run it normally and
-; it installs for the current account under %LOCALAPPDATA%\Programs; choose "Install for
-; all users" (or start it with /ALLUSERS) and it asks for administrator approval and
-; installs under Program Files for every account.
+; It installs for the current account under %LOCALAPPDATA%\Programs\CVSDesk and never asks
+; for administrator approval: there is no all-users mode. A shared machine installs it per
+; account, or uses the portable zip.
 ;
 ; Built by the release workflow:
 ;   ISCC.exe installer\cvsdesk.iss /DAppVersion=0.1.2 /DAppVersionNumeric=0.1.2.0
@@ -36,7 +35,7 @@ AppSupportURL={#AppUrl}
 AppUpdatesURL={#AppUrl}/releases/latest
 VersionInfoVersion={#AppVersionNumeric}
 VersionInfoProductName={#AppName}
-DefaultDirName={autopf}\CVSDesk
+DefaultDirName={userpf}\CVSDesk
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 UninstallDisplayName={#AppName}
@@ -50,9 +49,8 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-; Both modes: no elevation unless the reader asks for all users (or /ALLUSERS is passed).
+; The setup runs as the reader and installs for that account only.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ChangesEnvironment=yes
 CloseApplications=yes
 RestartApplications=no
@@ -80,17 +78,9 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\cvsdesk.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\cvsdesk.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\cvsdesk.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\cvsdesk.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-function PathKey(const Root: Integer): string;
-begin
-  if Root = HKLM then
-    Result := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-  else
-    Result := 'Environment';
-end;
-
 { One PATH entry without its quotes and without a trailing separator, so two spellings of
   the same folder compare equal. }
 function TrimEntry(const Entry: string): string;
@@ -171,14 +161,9 @@ end;
 
 procedure AddToPath(const Dir: string);
 var
-  Root: Integer;
   Value: string;
 begin
-  if IsAdminInstallMode then
-    Root := HKLM
-  else
-    Root := HKCU;
-  if not RegQueryStringValue(Root, PathKey(Root), 'Path', Value) then
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Value) then
     Value := '';
   if PathContains(Value, Dir) then
     Exit;
@@ -187,29 +172,20 @@ begin
   Value := Value + Dir;
   { RegWriteStringValue keeps an existing REG_EXPAND_SZ value as REG_EXPAND_SZ, so
     %SystemRoot% and the other variables in PATH are not turned into literal text. }
-  if not RegWriteStringValue(Root, PathKey(Root), 'Path', Value) then
+  if not RegWriteStringValue(HKCU, 'Environment', 'Path', Value) then
     MsgBox('CVS Desk could not add its folder to PATH. Add "' + Dir +
-      '" to PATH yourself, or run the installer again as an administrator.',
-      mbError, MB_OK);
+      '" to PATH yourself, then start a new terminal.', mbError, MB_OK);
 end;
 
-procedure RemoveFromPath(const Root: Integer; const Dir: string);
+procedure RemoveFromPath(const Dir: string);
 var
   Value, Kept: string;
 begin
-  if not RegQueryStringValue(Root, PathKey(Root), 'Path', Value) then
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Value) then
     Exit;
   Kept := WithoutEntry(Value, Dir);
   if Kept <> Value then
-    RegWriteStringValue(Root, PathKey(Root), 'Path', Kept);
-end;
-
-{ An uninstall or a changed answer may run in the other install mode, so both hives are
-  cleaned. A write the account may not make simply fails and changes nothing. }
-procedure RemoveFromBoth(const Dir: string);
-begin
-  RemoveFromPath(HKCU, Dir);
-  RemoveFromPath(HKLM, Dir);
+    RegWriteStringValue(HKCU, 'Environment', 'Path', Kept);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -219,7 +195,7 @@ begin
     if IsTaskSelected('addtopath') then
       AddToPath(ExpandConstant('{app}'))
     else
-      RemoveFromBoth(ExpandConstant('{app}'));
+      RemoveFromPath(ExpandConstant('{app}'));
   end;
 end;
 
@@ -227,6 +203,6 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    RemoveFromBoth(ExpandConstant('{app}'));
+    RemoveFromPath(ExpandConstant('{app}'));
   end;
 end;
