@@ -35,11 +35,19 @@ pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
                     "Version {} is available. You have {CURRENT}.",
                     release.version
                 ));
-                ui.label(
-                    "The release package is downloaded from GitHub, checked against its \
-                     SHA-256, and the two programs in this folder are replaced. Restart to \
-                     use the new version.",
-                );
+                if job.portable() {
+                    ui.label(
+                        "The release package is downloaded from GitHub, checked against its \
+                         SHA-256, and the two programs in this folder are replaced. Restart to \
+                         use the new version.",
+                    );
+                } else {
+                    ui.label(
+                        "The installer is downloaded from GitHub and checked against its \
+                         SHA-256. CVS Desk closes while it runs, and Windows may ask for \
+                         administrator permission.",
+                    );
+                }
             }
             State::Downloading {
                 release,
@@ -68,7 +76,11 @@ pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
             }
             State::Installed { version } => {
                 ui.label(format!("Updated to {version}."));
-                ui.label("Restart to use the new version.");
+                if job.portable() {
+                    ui.label("Restart to use the new version.");
+                } else {
+                    ui.label("The installer is ready. CVS Desk closes while it runs.");
+                }
             }
             State::Failed { reason } => {
                 ui.colored_label(ERROR, reason);
@@ -91,7 +103,12 @@ pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
                     }
                 }
                 State::Installed { .. } => {
-                    if ui.button("Restart Now").clicked() {
+                    let label = if job.portable() {
+                        "Restart Now"
+                    } else {
+                        "Install and Close"
+                    };
+                    if ui.button(label).clicked() {
                         action = Some(DialogAction::UpdateRestart);
                     }
                     if ui.button("Later").clicked() {

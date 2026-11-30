@@ -4,12 +4,13 @@
 //! on its own. A check and a download each run on their own thread and report through a
 //! channel, the way the repository listing does, so no frame ever waits for github.com.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cvsdesk::layout::{self, Install};
 use cvsdesk::update::{self, Check, Release};
 
 /// The version this window was built as. It is what a release is compared against.
@@ -42,8 +43,11 @@ pub(super) enum State {
         done: u64,
         total: Option<u64>,
     },
-    /// The two files are being put in place. This step is short and cannot be cancelled.
+    /// The two files are being put in place. The zip install is short and cannot be
+    /// cancelled; an installed copy stops before this and hands the work to its setup.
     Installing,
+    /// The release is ready: a portable copy has already replaced its programs, and an
+    /// installed copy holds the downloaded setup until the reader lets it run.
     Installed {
         version: String,
     },
@@ -56,7 +60,21 @@ enum Msg {
     Checked(Result<Check, String>),
     Progress { done: u64, total: Option<u64> },
     Installing,
-    Installed(Result<String, String>),
+    Installed(Result<Prepared, String>),
+}
+
+/// What a finished download leaves for the reader to start.
+struct Prepared {
+    version: String,
+    /// The setup waiting in the temporary folder, for an installed copy. A portable copy
+    /// has already written its two programs and leaves nothing here.
+    setup: Option<PathBuf>,
+}
+
+/// A downloaded installer, kept until the reader lets it run or closes the window.
+struct Ready {
+    version: String,
+    setup: PathBuf,
 }
 
 /// One run of the update window: the state it shows and the worker, if one is running.
@@ -66,8 +84,12 @@ pub(super) struct Job {
     pub(super) page: String,
     /// The release the check found, kept so a retry does not ask GitHub again.
     release: Option<Release>,
+    /// How this copy was installed, decided once when the window opens.
+    scope: Install,
     /// The running image. Taken before a swap, which renames the file.
-    exe: std::path::PathBuf,
+    exe: PathBuf,
+    /// A setup that is downloaded and checked, waiting for the reader.
+    ready: Option<Ready>,
     rx: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
 }
@@ -78,7 +100,9 @@ impl Job {
             state: State::Checking,
             page: update::RELEASE_PAGE.to_string(),
             release: None,
+            scope: layout::install(),
             exe: std::env::current_exe().unwrap_or_default(),
+            ready: None,
             rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -89,6 +113,12 @@ impl Job {
     /// True while a worker is running, which is when the window must keep painting.
     pub(super) fn running(&self) -> bool {
         self.rx.is_some()
+    }
+
+    /// True for a copy that updates itself in place. An installed copy runs its setup
+    /// instead, which may ask for administrator permission.
+    pub(super) fn portable(&self) -> bool {
+        self.scope.is_portable()
     }
 
     /// A release shaped like a real one, so `--show-update` can photograph the window
@@ -102,13 +132,17 @@ impl Job {
                     tag: "v0.2.0".to_string(),
                     page: update::RELEASE_PAGE.to_string(),
                     package: "cvsdesk-v0.2.0-windows-x64.zip".to_string(),
+                    setup_name: "cvsdesk-v0.2.0-windows-x64-setup.exe".to_string(),
                     zip: String::new(),
+                    setup: String::new(),
                     sums: String::new(),
                 },
             },
             page: update::RELEASE_PAGE.to_string(),
             release: None,
+            scope: layout::install(),
             exe: std::env::current_exe().unwrap_or_default(),
+            ready: None,
             rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -118,8 +152,14 @@ impl Job {
         &self.exe
     }
 
-    /// Ask again, or take the release the last check found.
+    /// Ask again, take the release the last check found, or put a downloaded installer
+    /// back in front of the reader after a failed start.
     pub(super) fn retry(&mut self) {
+        if let Some(ready) = &self.ready {
+            let version = ready.version.clone();
+            self.state = State::Installed { version };
+            return;
+        }
         match self.release.clone() {
             Some(release) => self.start_download(release),
             None => self.check_again(),
@@ -155,14 +195,14 @@ impl Job {
         };
         self.rx = Some(rx);
         let exe = self.exe.clone();
+        let scope = self.scope;
         log::info!(
             target: "cvsdesk::update",
             "phase=download start version={}",
             release.version
         );
         std::thread::spawn(move || {
-            let version = release.version.to_string();
-            let result = download_and_install(&release, &exe, &cancel, &tx).map(|()| version);
+            let result = prepare_update(&release, &exe, scope, &cancel, &tx);
             let _ = tx.send(Msg::Installed(result));
         });
     }
@@ -240,13 +280,21 @@ impl Job {
                 Msg::Installing => {
                     self.state = State::Installing;
                 }
-                Msg::Installed(Ok(version)) => {
+                Msg::Installed(Ok(prepared)) => {
                     log::info!(
                         target: "cvsdesk::update",
-                        "phase=install result=ok version={version}"
+                        "phase=install result=ok version={} setup={}",
+                        prepared.version,
+                        prepared.setup.is_some()
                     );
                     self.release = None;
-                    self.state = State::Installed { version };
+                    self.ready = prepared.setup.map(|setup| Ready {
+                        version: prepared.version.clone(),
+                        setup,
+                    });
+                    self.state = State::Installed {
+                        version: prepared.version,
+                    };
                     settled = true;
                 }
                 Msg::Installed(Err(reason)) => {
@@ -354,38 +402,61 @@ fn transport(error: ureq::Error) -> (String, bool) {
     (describe(error), retry)
 }
 
-fn download_and_install(
+/// Download what this copy needs and leave it ready to use. A portable copy replaces its
+/// own programs. An installed copy only writes the setup into the temporary folder, so
+/// nothing outside the user's profile changes until the reader lets it run.
+fn prepare_update(
     release: &Release,
     exe: &Path,
+    scope: Install,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
-) -> Result<(), String> {
+) -> Result<Prepared, String> {
     let agent = agent(None, true);
-    let package = download_package(&agent, release, cancel, tx)?;
     let sums = fetch_text(&agent, &release.sums)?;
-    update::verify_sha256(&package, &sums, &release.package)?;
-    let exes = update::exes_from_zip(&package)?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| "cannot find the folder holding this program".to_string())?;
+    let version = release.version.to_string();
+    if scope.is_portable() {
+        let package = download(&agent, &release.zip, cancel, tx)?;
+        update::verify_sha256(&package, &sums, &release.package)?;
+        let exes = update::exes_from_zip(&package)?;
+        let dir = exe
+            .parent()
+            .ok_or_else(|| "cannot find the folder holding this program".to_string())?;
 
-    // From here the two files are replaced. Nothing may interrupt the swap: a cancel
-    // already stopped the download above, and the window stops offering Cancel.
-    let _ = tx.send(Msg::Installing);
-    update::install(dir, &exes)?;
-    Ok(())
+        // From here the two files are replaced. Nothing may interrupt the swap: a cancel
+        // already stopped the download above, and the window stops offering Cancel.
+        let _ = tx.send(Msg::Installing);
+        update::install(dir, &exes)?;
+        return Ok(Prepared {
+            version,
+            setup: None,
+        });
+    }
+
+    let setup = download(&agent, &release.setup, cancel, tx)?;
+    update::verify_sha256(&setup, &sums, &release.setup_name)?;
+    let folder = std::env::temp_dir().join(layout::FOLDER);
+    std::fs::create_dir_all(&folder)
+        .map_err(|error| format!("cannot prepare {}: {error}", folder.display()))?;
+    let path = folder.join(&release.setup_name);
+    std::fs::write(&path, &setup)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    Ok(Prepared {
+        version,
+        setup: Some(path),
+    })
 }
 
 /// Read the whole package into memory, reporting how much arrived as it goes. A release
 /// package is a few tens of megabytes, so keeping it in memory is simpler than a folder
 /// that must be cleaned up on every failure path.
-fn download_package(
+fn download(
     agent: &ureq::Agent,
-    release: &Release,
+    url: &str,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
 ) -> Result<Vec<u8>, String> {
-    let mut response = open(agent, &release.zip)?;
+    let mut response = open(agent, url)?;
     let total = response.body().content_length();
     let mut reader = response
         .body_mut()
@@ -471,7 +542,11 @@ impl crate::app::App {
         if let Some(job) = self.update.as_mut() {
             if job.poll() {
                 if let State::Installed { version } = &job.state {
-                    status = Some(format!("Updated to {version} — restart to use it"));
+                    status = Some(if job.portable() {
+                        format!("Updated to {version} — restart to use it")
+                    } else {
+                        format!("Installer for {version} is ready")
+                    });
                 }
             }
         }
@@ -480,13 +555,73 @@ impl crate::app::App {
         }
     }
 
-    /// Start the new program and let this one go. The path was remembered before the
-    /// swap renamed the running image, so it names the new file.
+    /// Put the download to work. A portable copy starts its new image; an installed copy
+    /// starts the setup, which may ask Windows for permission to write its folder.
     pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.update.as_ref() else {
+        // Closing the window with a command still running would interrupt a commit or an
+        // update halfway. The release stays ready, so the reader can come back to it.
+        if self.runner.running {
+            if let Some(job) = self.update.as_mut() {
+                job.failed(
+                    "A cvs command is still running. Wait for it to finish, then try again."
+                        .to_string(),
+                );
+            }
+            return;
+        }
+
+        let installing = self.update.as_ref().and_then(|job| {
+            job.ready.as_ref().map(|ready| {
+                (
+                    ready.setup.clone(),
+                    job.exe.parent().map(Path::to_path_buf),
+                    job.scope,
+                )
+            })
+        });
+        if let Some((setup, dir, scope)) = installing {
+            let Some(dir) = dir else {
+                if let Some(job) = self.update.as_mut() {
+                    job.failed("Cannot find the folder holding this program.".to_string());
+                }
+                return;
+            };
+            match launch_setup(&setup, &dir, scope) {
+                Ok(()) => {
+                    log::info!(
+                        target: "cvsdesk::update",
+                        "phase=setup result=started scope={scope:?}"
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(LaunchError::Cancelled) => {
+                    log::warn!(target: "cvsdesk::update", "phase=setup result=cancelled");
+                    if let Some(job) = self.update.as_mut() {
+                        job.failed(
+                            "The update needs administrator approval, and it was not given. \
+                             CVS Desk was not changed."
+                                .to_string(),
+                        );
+                    }
+                }
+                Err(LaunchError::Failed(reason)) => {
+                    log::warn!(
+                        target: "cvsdesk::update",
+                        "phase=setup result=error {}",
+                        cvsdesk::diag::scalar(&reason)
+                    );
+                    if let Some(job) = self.update.as_mut() {
+                        job.failed(reason);
+                    }
+                }
+            }
+            return;
+        }
+
+        // A portable copy swapped its own programs; the new image only has to start.
+        let Some(exe) = self.update.as_ref().map(|job| job.exe().to_path_buf()) else {
             return;
         };
-        let exe = job.exe().to_path_buf();
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         match std::process::Command::new(&exe).args(&args).spawn() {
             Ok(_) => {
@@ -507,6 +642,125 @@ impl crate::app::App {
     }
 }
 
+/// Why starting an installer did not happen.
+enum LaunchError {
+    /// The reader dismissed the administrator prompt.
+    Cancelled,
+    /// Something else went wrong, with a sentence a reader can act on.
+    Failed(String),
+}
+
+/// Start the setup for this install. A per-user copy runs it as the reader; a machine-wide
+/// copy elevates it, which is where Windows shows the administrator prompt.
+fn launch_setup(setup: &Path, dir: &Path, scope: Install) -> Result<(), LaunchError> {
+    let args = installer_arguments(dir, scope);
+    if scope.is_machine() {
+        return elevate(setup, &args);
+    }
+    std::process::Command::new(setup)
+        .args(&args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| LaunchError::Failed(format!("cannot start the installer: {error}")))
+}
+
+/// The switches the update passes to the setup. `/MERGETASKS` keeps the answer the reader
+/// gave about the `cvs` command instead of trusting the installer's memory of it.
+fn installer_arguments(dir: &Path, scope: Install) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "/SILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/NOCANCEL",
+        "/CLOSEAPPLICATIONS",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect();
+    args.push(format!("/DIR={}", dir.display()));
+    args.push(if layout::path_has_dir(dir) {
+        "/MERGETASKS=addtopath".to_string()
+    } else {
+        "/MERGETASKS=!addtopath".to_string()
+    });
+    args.push(if scope.is_machine() {
+        "/ALLUSERS".to_string()
+    } else {
+        "/CURRENTUSER".to_string()
+    });
+    let log = std::env::temp_dir()
+        .join(layout::FOLDER)
+        .join("install.log");
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    args.push(format!("/LOG={}", log.display()));
+    args
+}
+
+/// One command line for `ShellExecuteExW`, which takes a string rather than an array.
+fn command_line(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.contains(' ') || arg.contains('\t') {
+                format!("\"{arg}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(windows)]
+fn elevate(setup: &Path, args: &[String]) -> Result<(), LaunchError> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let verb = wide(OsStr::new("runas"));
+    let file = wide(setup.as_os_str());
+    let parameters = wide(OsStr::new(&command_line(args)));
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = 1; // SW_SHOWNORMAL
+    let started = unsafe { ShellExecuteExW(&mut info) };
+    if started == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(if code == ERROR_CANCELLED {
+            LaunchError::Cancelled
+        } else {
+            LaunchError::Failed(format!(
+                "Windows could not start the installer (error {code})"
+            ))
+        });
+    }
+    if !info.hProcess.is_null() {
+        unsafe {
+            CloseHandle(info.hProcess);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn elevate(_setup: &Path, _args: &[String]) -> Result<(), LaunchError> {
+    Err(LaunchError::Failed(
+        "a machine-wide update needs Windows".to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,7 +771,9 @@ mod tests {
             tag: "v0.2.0".to_string(),
             page: "https://example.test/tag/v0.2.0".to_string(),
             package: "cvsdesk-v0.2.0-windows-x64.zip".to_string(),
+            setup_name: "cvsdesk-v0.2.0-windows-x64-setup.exe".to_string(),
             zip: "https://example.test/pkg.zip".to_string(),
+            setup: "https://example.test/setup.exe".to_string(),
             sums: "https://example.test/SHA256SUMS.txt".to_string(),
         }
     }
@@ -527,7 +783,9 @@ mod tests {
             state: State::Checking,
             page: update::RELEASE_PAGE.to_string(),
             release: None,
-            exe: std::path::PathBuf::new(),
+            scope: Install::Portable,
+            exe: PathBuf::new(),
+            ready: None,
             rx: Some(rx),
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -619,6 +877,74 @@ mod tests {
     }
 
     #[test]
+    fn a_downloaded_installer_waits_after_a_failed_start() {
+        let (tx, rx) = channel();
+        let mut job = job_with(rx);
+        job.state = State::Downloading {
+            release: release(),
+            done: 0,
+            total: None,
+        };
+        tx.send(Msg::Installed(Ok(Prepared {
+            version: "0.2.0".to_string(),
+            setup: Some(PathBuf::from("C:\\work\\cvsdesk\\setup.exe")),
+        })))
+        .unwrap();
+
+        assert!(job.poll());
+        assert!(matches!(job.state, State::Installed { .. }));
+        assert!(job.ready.is_some());
+
+        job.failed("The administrator prompt was dismissed.".to_string());
+        assert!(matches!(job.state, State::Failed { .. }));
+        job.retry();
+        assert!(
+            matches!(job.state, State::Installed { .. }),
+            "a failed start must offer the same download again, not check GitHub"
+        );
+        assert!(job.ready.is_some());
+    }
+
+    #[test]
+    fn a_machine_update_names_its_scope_and_keeps_the_path_answer() {
+        let dir = Path::new("C:\\work\\cvsdesk");
+        let args = installer_arguments(dir, Install::Machine);
+        assert!(args.iter().any(|arg| arg == "/ALLUSERS"));
+        assert!(args.iter().any(|arg| arg == "/SILENT"));
+        let expected = if layout::path_has_dir(dir) {
+            "/MERGETASKS=addtopath"
+        } else {
+            "/MERGETASKS=!addtopath"
+        };
+        assert!(args.iter().any(|arg| arg == expected), "{args:?}");
+        assert!(
+            args.iter().any(|arg| arg.starts_with("/DIR=")),
+            "an update must stay in the folder it was installed to"
+        );
+    }
+
+    #[test]
+    fn a_per_user_update_does_not_ask_for_elevation() {
+        let dir = Path::new("C:\\Users\\ann\\AppData\\Local\\programs\\cvsdesk");
+        let args = installer_arguments(dir, Install::User);
+        assert!(args.iter().any(|arg| arg == "/CURRENTUSER"));
+        assert!(!args.iter().any(|arg| arg == "/ALLUSERS"));
+    }
+
+    #[test]
+    fn a_command_line_quotes_only_what_needs_it() {
+        let args = vec![
+            "/SILENT".to_string(),
+            "/DIR=C:\\work\\my programs\\cvsdesk".to_string(),
+            "/MERGETASKS=!addtopath".to_string(),
+        ];
+        assert_eq!(
+            command_line(&args),
+            "/SILENT \"/DIR=C:\\work\\my programs\\cvsdesk\" /MERGETASKS=!addtopath"
+        );
+    }
+
+    #[test]
     fn a_dropped_connection_is_worth_one_more_ask() {
         let dropped = ureq::Error::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
@@ -655,7 +981,7 @@ mod tests {
         let (tx, _rx) = channel();
         let cancel = AtomicBool::new(false);
         let package =
-            download_package(&agent, &release, &cancel, &tx).expect("the package must arrive");
+            download(&agent, &release.zip, &cancel, &tx).expect("the package must arrive");
         let sums = fetch_text(&agent, &release.sums).expect("the checksum file must arrive");
         update::verify_sha256(&package, &sums, &release.package)
             .expect("the package must match its checksum");

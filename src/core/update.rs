@@ -48,17 +48,20 @@ pub enum Check {
     Current,
 }
 
-/// One release: the version, the page a reader can open and the two files the program
-/// downloads to install it.
+/// One release: the version, the page a reader can open and the files the program may
+/// download to install it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub version: Version,
     pub tag: String,
     /// The release page in a browser.
     pub page: String,
-    /// The package's name inside the release, as the checksum file spells it.
+    /// The portable package's name inside the release, as the checksum file spells it.
     pub package: String,
+    /// The installer's name inside the release, as the checksum file spells it.
+    pub setup_name: String,
     pub zip: String,
+    pub setup: String,
     pub sums: String,
 }
 
@@ -172,23 +175,31 @@ pub fn release_from_redirect(
     if version <= current {
         return Ok(Check::Current);
     }
-    // The release workflow uploads `cvsdesk-v<version>-windows-x64.zip` and
-    // `SHA256SUMS.txt`, so the addresses follow from the tag.
+    // The release workflow uploads `cvsdesk-v<version>-windows-x64.zip`, the matching
+    // `...-setup.exe` and `SHA256SUMS.txt`, so the addresses follow from the tag.
     let package = package_name(&version);
+    let setup_name = setup_name(&version);
     let base = format!("{DOWNLOAD_BASE}/{tag}");
     Ok(Check::Newer(Release {
         version,
         tag: tag.to_string(),
         page: location.to_string(),
         package: package.clone(),
+        setup_name: setup_name.clone(),
         zip: format!("{base}/{package}"),
+        setup: format!("{base}/{setup_name}"),
         sums: format!("{base}/SHA256SUMS.txt"),
     }))
 }
 
-/// The package name the release workflow gives a version.
+/// The portable package's name the release workflow gives a version.
 pub fn package_name(version: &Version) -> String {
     format!("cvsdesk-v{version}-windows-x64.zip")
+}
+
+/// The installer's name the release workflow gives a version.
+pub fn setup_name(version: &Version) -> String {
+    format!("cvsdesk-v{version}-windows-x64-setup.exe")
 }
 
 /// The lowercase hex SHA-256 of `bytes`.
@@ -430,9 +441,14 @@ mod tests {
         };
         assert_eq!(release.version.to_string(), "0.1.2");
         assert_eq!(release.package, "cvsdesk-v0.1.2-windows-x64.zip");
+        assert_eq!(release.setup_name, "cvsdesk-v0.1.2-windows-x64-setup.exe");
         assert_eq!(
             release.zip,
             "https://github.com/woolsen/cvs-desk/releases/download/v0.1.2/cvsdesk-v0.1.2-windows-x64.zip"
+        );
+        assert_eq!(
+            release.setup,
+            "https://github.com/woolsen/cvs-desk/releases/download/v0.1.2/cvsdesk-v0.1.2-windows-x64-setup.exe"
         );
         assert_eq!(
             release.sums,

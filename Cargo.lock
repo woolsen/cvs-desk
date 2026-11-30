@@ -849,6 +849,7 @@ dependencies = [
  "ttf-parser",
  "unicode-width",
  "ureq",
+ "windows-sys 0.59.0",
  "winreg",
  "zip",
 ]
