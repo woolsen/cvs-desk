@@ -76,11 +76,34 @@ jobs:
             }
           }
 
+      - name: Check the program subsystems
+        shell: pwsh
+        run: |
+          function Get-Subsystem([string] $Path) {
+            $bytes = [System.IO.File]::ReadAllBytes($Path)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+          }
+          $desk = Get-Subsystem "target/release/cvsdesk.exe"
+          $cli = Get-Subsystem "target/release/cvs.exe"
+          if ($desk -ne 2) { throw "cvsdesk.exe must be a GUI program (subsystem 2), got $desk" }
+          if ($cli -ne 3) { throw "cvs.exe must be a console program (subsystem 3), got $cli" }
+
       - name: Smoke-test the programs
         shell: pwsh
         run: |
-          .\target\release\cvsdesk.exe --version
+          # A GUI program still writes to a redirected standard output, but PowerShell
+          # must be told to wait for it.
+          $versionFile = Join-Path $env:RUNNER_TEMP "cvsdesk-version.txt"
+          $process = Start-Process -FilePath ".\target\release\cvsdesk.exe" -ArgumentList "--version" `
+            -Wait -PassThru -RedirectStandardOutput $versionFile
+          $text = Get-Content $versionFile -Raw
+          if ($process.ExitCode -ne 0) { throw "cvsdesk.exe --version failed: $($process.ExitCode)" }
+          if ($text -notmatch "CVS Desk") { throw "cvsdesk.exe --version printed: $text" }
           .\target\release\cvs.exe --version
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
 
       - name: Package
         shell: pwsh
@@ -100,13 +123,85 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $stage "assets") | Out-Null
           Copy-Item -Path assets/cvsdesk-256.png -Destination (Join-Path $stage "assets")
 
+          # The zip keeps its settings beside the programs. The installer ignores this
+          # marker on purpose, because an installed copy writes to %APPDATA%.
+          "CVS Desk is portable: settings stay in this folder." | Set-Content (Join-Path $stage "portable.txt")
+
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
 
-          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Set-Content dist/SHA256SUMS.txt
+          # Inno Setup packages the same staging folder, without the marker.
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe was not found" }
+
+          # VersionInfoVersion wants four numbers; a prerelease suffix is not part of it.
+          $numeric = (($version -split '-')[0]).Split('.')
+          while ($numeric.Count -lt 4) { $numeric += '0' }
+          $numeric = ($numeric[0..3] -join '.')
+
+          & $iscc "installer/cvsdesk.iss" `
+            "/DAppVersion=$version" `
+            "/DAppVersionNumeric=$numeric" `
+            "/DSourceDir=$stage"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+
+          $files = Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' }
+          $lines = foreach ($file in $files) {
+            "$((Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower())  $($file.Name)"
+          }
+          $lines | Set-Content dist/SHA256SUMS.txt
           Get-ChildItem dist
           Get-Content dist/SHA256SUMS.txt
+
+      - name: Install, check and uninstall the setup
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "the installer was not built" }
+          $dir = Join-Path $env:ProgramFiles "CVSDesk"
+          $marker = Join-Path $env:APPDATA "CVSDesk\ci-marker.txt"
+          New-Item -ItemType Directory -Force (Split-Path $marker) | Out-Null
+          Set-Content $marker "settings that an uninstall must keep"
+
+          Start-Process -FilePath $setup.FullName -Wait -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+            "/ALLUSERS", "/TASKS=addtopath"
+          )
+
+          $deadline = (Get-Date).AddSeconds(120)
+          while (-not (Test-Path (Join-Path $dir "cvsdesk.exe")) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not (Test-Path (Join-Path $dir "cvsdesk.exe"))) { throw "cvsdesk.exe was not installed" }
+          if (Test-Path (Join-Path $dir "portable.txt")) { throw "the installer must not carry portable.txt" }
+          if (-not (Test-Path (Join-Path $dir "cvs.exe"))) { throw "cvs.exe was not installed" }
+
+          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if ($machinePath -notlike "*$dir*") { throw "the installer did not add $dir to the machine PATH" }
+
+          & (Join-Path $dir "cvs.exe") --version
+          $versionFile = Join-Path $env:RUNNER_TEMP "installed-cvsdesk-version.txt"
+          $process = Start-Process -FilePath (Join-Path $dir "cvsdesk.exe") -ArgumentList "--version" `
+            -Wait -PassThru -RedirectStandardOutput $versionFile
+          if ($process.ExitCode -ne 0) { throw "the installed cvsdesk.exe --version failed" }
+          Get-Content $versionFile -Raw
+
+          # The uninstaller copies itself to a temporary folder and returns, so wait for
+          # the program it removes rather than for the process that started it.
+          Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          )
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Test-Path (Join-Path $dir "cvsdesk.exe")) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path (Join-Path $dir "cvsdesk.exe")) { throw "the uninstaller did not finish" }
+
+          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if ($machinePath -like "*$dir*") { throw "the uninstaller left $dir on the machine PATH" }
+          if (-not (Test-Path $marker)) { throw "the uninstaller removed the user's settings" }
+          Remove-Item $marker -Force
 
       - name: Keep the release assets
         uses: actions/upload-artifact@v7

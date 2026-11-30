@@ -56,8 +56,9 @@ to change before 1.0.
   password store, `~/.cvsrc`, and Gzip-stream compression.
 - Reads GBK and UTF-8 control files, so Chinese file names work.
 - Works without a server by opening a generated sample working copy.
-- **Help > Check for Updates** reads the latest release from GitHub, checks the package's
-  SHA-256, and replaces the two programs in place; the next start deletes the old copy.
+- **Help > Check for Updates** reads the latest release from GitHub, checks the download's
+  SHA-256, and installs it: an installed copy runs the release's setup, and a portable copy
+  replaces its two programs in place.
 
 ## Getting a working copy
 
@@ -88,17 +89,27 @@ cvs -d :pserver:ann@host:/repo checkout -d proj proj
 ## Download
 
 Prebuilt binaries for 64-bit Windows 10 and 11 are on the
-[releases page](https://github.com/woolsen/cvs-desk/releases/latest). Download the
-`cvsdesk-*-windows-x64.zip`, extract it anywhere, and run `cvsdesk.exe`. The `cvs.exe` beside
-it is the standalone command-line client. The zip also holds `README.md`, `CHANGELOG.md`,
-`LICENSE`, `third-party-licenses.txt`, and the screenshots this file uses. No external CVS is
-required.
+[releases page](https://github.com/woolsen/cvs-desk/releases/latest). Two packages are
+published; both ship `cvsdesk.exe`, the standalone `cvs.exe`, the licence notices and the
+screenshots this file uses. No external CVS is required.
 
-The build is not code-signed yet, so Windows SmartScreen may warn about it. Each release
-includes `SHA256SUMS.txt`; compare the hash of the zip with it:
+**Installer** — `cvsdesk-*-windows-x64-setup.exe`. Run it and CVS Desk is installed for the
+current account under `%LOCALAPPDATA%\Programs\CVSDesk`, with no administrator prompt. Choose
+**Install for all users** for a copy under `Program Files` that every account can use; that
+choice asks for administrator approval. The setup also offers to put the install folder on
+`PATH`, so a new terminal can run `cvs` directly. Installed copies keep their settings in
+`%APPDATA%\CVSDesk\cvsdesk-settings.toml`, and **Check for Updates** runs the release's setup.
+
+**Portable zip** — `cvsdesk-*-windows-x64.zip`. Extract it anywhere and run `cvsdesk.exe`.
+The folder carries `portable.txt`, so settings stay in `cvsdesk-settings.toml` beside the
+programs and **Check for Updates** replaces the two programs in place.
+
+The build is not code-signed yet, so Windows SmartScreen and the administrator prompt may say
+the publisher is unknown. Each release includes `SHA256SUMS.txt`; compare the hash of the
+file you downloaded with it:
 
 ```text
-Get-FileHash .\cvsdesk-*-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\cvsdesk-*-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 ## Documentation
@@ -141,7 +152,8 @@ copy. Pass a folder to open it directly:
 cargo run --release -- C:\work\my-project
 ```
 
-Settings are stored in `cvsdesk-settings.toml` next to the executable.
+An installed copy keeps its settings in `%APPDATA%\CVSDesk\cvsdesk-settings.toml`. A portable
+copy, run from the extracted zip, keeps `cvsdesk-settings.toml` beside the executable.
 
 ## Test
 

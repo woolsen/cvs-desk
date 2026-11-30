@@ -7,7 +7,7 @@ __pycache__/
 # Local agent configuration.
 /AGENTS.md
 
-# Settings are written next to the executable.
+# Settings are written beside a portable copy.
 /cvsdesk-settings.toml
 /cvsdesk-settings.txt
 
@@ -18,3 +18,4 @@ __pycache__/
 # Local build output.
 /cargo.pdb
 /third-party-licenses.txt
+/dist

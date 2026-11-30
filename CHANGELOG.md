@@ -6,6 +6,24 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A Windows installer (`cvsdesk-*-windows-x64-setup.exe`) built with Inno Setup. One package
+  covers both install modes: a normal run installs for the current account under
+  `%LOCALAPPDATA%\Programs\CVSDesk`, and **Install for all users** asks for administrator
+  approval and installs under `Program Files` for every account, like Git for Windows. The
+  setup offers to add the install folder to `PATH`, so a new terminal can run `cvs`.
+
+### Changed
+
+- An installed copy keeps its settings in `%APPDATA%\CVSDesk\cvsdesk-settings.toml`. The
+  portable zip carries `portable.txt` and keeps `cvsdesk-settings.toml` beside the programs,
+  as before.
+- **Help > Check for Updates** runs the release's setup for an installed copy, and keeps the
+  in-place two-program update for a portable copy.
+- `cvsdesk.exe` is now a GUI-subsystem program, so starting it from the Start menu or
+  Explorer no longer flashes a console window. `cvs.exe` remains a console program.
+
 ## [0.1.2] - 2026-11-30
 
 ### Added
