@@ -54,10 +54,9 @@ impl Listing {
 
 /// Everything one `rlog` read told us about a folder and the folders below it.
 ///
-/// `rlog` without `-l` walks the whole subtree and prints a `Logging` line for every
-/// folder, so the requested folder's listing and its children's listings arrive in the
-/// same reply. Keeping all of them means opening a child folder does not need another
-/// round trip.
+/// The app reads one folder at a time (`-l`), so `folders` is normally empty. A reply
+/// without `-l` walks the whole subtree and prints a `Logging` line for every folder; the
+/// parser still splits such a reply into the requested folder and its children.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     /// The requested folder itself.

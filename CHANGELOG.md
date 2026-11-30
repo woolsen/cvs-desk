@@ -14,16 +14,13 @@ All notable changes to CVS Desk are recorded here. The format follows
 - The repository names a folder shows are kept for a week in
   `%LOCALAPPDATA%\CVSDesk\server-names.toml`. A folder read less than an hour ago opens
   from the file; an older one is shown at once and checked again in the background.
-  A visit reads only the open folder's files with `rlog -R -l`, so a folder on top of a
-  huge subtree opens at once; the folders already known stay on the list. **Refresh server
-  list** reads the whole subtree and adds folders that are new on the server. A stopped
-  read stays stopped for ten minutes, and Refresh asks again at once; a successful commit
-  or folder update drops the saved names so a removed file cannot come back.
+  Every read, a visit and **Refresh server list** alike, uses `cvs -z9 rlog -r -N -l -R`,
+  so it stays on the open folder's files and a module on top of a huge subtree opens at
+  once instead of walking every folder below it. A stopped read stays stopped for ten
+  minutes, and Refresh asks again at once; a successful commit or folder update drops the
+  saved names so a removed file cannot come back.
 - Rows that are only on the server show the head revision, keyword mode and recorded time
-  the repository reports. The visit asks for that one revision (`rlog -r -N -l`) and
-  compresses the stream, so it stays close to the names-only cost; a names-only cache entry
-  is checked once for the details, and **Refresh server list** fills the open folder's
-  details after its subtree name read.
+  the repository reports.
 
 ### Changed
 

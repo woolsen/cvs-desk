@@ -1,16 +1,16 @@
 //! The server-name listing that is merged into the working copy's file list.
 //!
 //! It is deliberately separate from [`crate::cvs::Runner`]: browsing must not take the one
-//! command slot, print into the console, or make the window wait. `cvs rlog -r -N -l` sends
-//! the names in the open folder plus each file's head revision, commit time and keyword
-//! mode, but not the file's contents or its whole history. The listing runs in this process
-//! through `engine::run`.
+//! command slot, print into the console, or make the window wait. `cvs rlog -r -N -l -R`
+//! reads the names in the open folder only: `-l` keeps it from walking below the folder,
+//! and `-R` keeps the reply to the RCS file name, so no contents and no history cross the
+//! wire. The listing runs in this process through `engine::run`.
 //!
-//! Every folder is read on its own and remembered in [`cvsdesk::server_cache`]. That read
-//! lists the folder's files but not its folders, so it stays fast above a huge tree; the
-//! folders already known are kept, and **Refresh server list** reads the whole subtree to
-//! find folders that are new on the server. A scan that outlives the folder it started in
-//! finishes in a background thread and still fills the cache.
+//! Every folder is read on its own and remembered in [`cvsdesk::server_cache`]. Every read
+//! stays on the open folder (`-l`), so a module with a hundred thousand generated files
+//! costs one folder's names and never a walk over the whole tree. The folders already known
+//! are kept; the working copy supplies the folder's own children. A scan that outlives the
+//! folder it started in finishes in a background thread and still fills the cache.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -26,12 +26,11 @@ pub(super) use cvsdesk::server_cache::Cache;
 
 use crate::app::{App, RemoteState};
 
-/// How many scans may keep running after the folder they were started in is left. A full
-/// subtree read is expensive and fills many folders, so it is not dropped for a quick
-/// walk through the tree.
+/// How many scans may keep running after the folder they were started in is left. Each one
+/// only reads its own folder, but a quick walk through a tree can still leave several behind.
 const MAX_DETACHED: usize = 4;
 /// How long a partial listing is shown without asking the server again. Stop and a failed
-/// read mean stop, not "try the same huge read on every visit"; Refresh asks again now.
+/// read mean stop, not "try the same read on every visit"; Refresh asks again now.
 const PARTIAL_SECONDS: u64 = 10 * 60;
 /// How often the cache file is written while the window is open.
 const SAVE_EVERY: Duration = Duration::from_secs(60);
@@ -43,9 +42,8 @@ pub(super) enum Msg {
     Failed(String),
 }
 
-/// A running `cvs rlog` and the channel that carries its lines back. `files_only` is set
-/// for the `-l` read that lists one folder's files; a Refresh clears it and reads the whole
-/// subtree, so it also learns the folder's folders.
+/// A running `cvs rlog` and the channel that carries its lines back. The read always lists
+/// one folder's files (`-l`); it never walks the folders below it.
 pub(super) struct Loader {
     pub(super) rx: Receiver<Msg>,
     /// The cache key of the folder this scan was started for.
@@ -53,28 +51,24 @@ pub(super) struct Loader {
     pub(super) root: String,
     pub(super) repo: String,
     pub(super) seq: u64,
-    pub(super) files_only: bool,
     started: Instant,
     cancel: CancelToken,
 }
 
 impl Loader {
-    pub(super) fn start(dir: &Path, root: &str, repo: &str, seq: u64, files_only: bool) -> Loader {
+    pub(super) fn start(dir: &Path, root: &str, repo: &str, seq: u64) -> Loader {
         let (tx, rx) = channel();
         let cancel = CancelToken::default();
         let worker_cancel = cancel.clone();
         let dir = dir.to_path_buf();
         let command_repo = repo.to_string();
-        log::debug!(
-            target: "cvsdesk::remote",
-            "phase=start seq={seq} files_only={files_only}"
-        );
+        log::debug!(target: "cvsdesk::remote", "phase=start seq={seq}");
 
         std::thread::spawn(move || {
             let mut sink = RemoteSink { tx };
             let request = Request {
                 cwd: dir,
-                args: scan_args(&command_repo, files_only),
+                args: scan_args(&command_repo),
                 password: None,
             };
             match engine::run(request, &mut sink, &worker_cancel) {
@@ -98,7 +92,6 @@ impl Loader {
             root: root.to_string(),
             repo: repo.to_string(),
             seq,
-            files_only,
             started: Instant::now(),
             cancel,
         }
@@ -127,8 +120,6 @@ pub(super) struct Detached {
     /// False when the user asked for a fresh read: the old result must not refill the
     /// cache after Refresh cleared it.
     accept: bool,
-    /// A files-only read can be dropped before a full subtree read when the queue is full.
-    files_only: bool,
     /// How many names were on screen when the scan was left; shown again on return.
     found: usize,
 }
@@ -138,7 +129,6 @@ pub(super) struct Finished {
     pub(super) root: String,
     pub(super) repo: String,
     pub(super) seq: u64,
-    pub(super) files_only: bool,
     pub(super) scan: Scan,
     pub(super) outcome: Result<i32, String>,
     pub(super) error: Option<String>,
@@ -173,9 +163,9 @@ impl Sink for RemoteSink {
 
 impl App {
     /// Show the repository names for this folder, from the cache when this window already
-    /// read them, otherwise in the background. A complete listing older than an hour is
-    /// shown at once and checked again; a partial one is left alone for ten minutes so
-    /// Stop means stop; a listing older than a week is not used at all.
+    /// read them, otherwise in the background. A finished listing older than an hour is
+    /// shown at once and checked again; one a Stop cut short is left alone for ten minutes
+    /// so Stop means stop; a listing older than a week is not used at all.
     pub(super) fn start_remote_listing(&mut self) {
         self.leave_remote_for_another_folder();
         if !self.remote_enabled || self.taking_shot() {
@@ -211,7 +201,7 @@ impl App {
                 } else {
                     self.apply_remote_partial(&entry.listing);
                 }
-                if entry.complete && entry.is_fresh(now) && entry.listing.detailed && !checking {
+                if entry.files_complete && entry.is_fresh(now) && !checking {
                     self.remote_state = RemoteState::Ready;
                     log::debug!(
                         target: "cvsdesk::remote",
@@ -221,10 +211,10 @@ impl App {
                     );
                     return;
                 }
-                if !entry.complete && entry.age(now) <= PARTIAL_SECONDS && !checking {
+                if !entry.files_complete && entry.age(now) <= PARTIAL_SECONDS && !checking {
                     // Stop left these names on purpose. Asking again on the next visit
-                    // would undo the Stop and, on a large folder, start the same slow
-                    // read over and over. Refresh server list is the way to ask now.
+                    // would undo the Stop and start the same read over and over. Refresh
+                    // server list is the way to ask now.
                     self.remote_state = RemoteState::Stopped;
                     log::debug!(
                         target: "cvsdesk::remote",
@@ -238,7 +228,11 @@ impl App {
                 log::debug!(
                     target: "cvsdesk::remote",
                     "phase=cache result={} age_s={} checking={}",
-                    if entry.complete { "stale" } else { "partial" },
+                    if entry.files_complete {
+                        "stale"
+                    } else {
+                        "partial"
+                    },
                     entry.age(now),
                     checking
                 );
@@ -249,7 +243,7 @@ impl App {
                     self.restore_detached_progress(&key);
                     return;
                 }
-                self.start_remote_scan(true);
+                self.start_remote_scan();
                 return;
             }
             self.remote_cache.remove(&key);
@@ -264,7 +258,7 @@ impl App {
             self.restore_detached_progress(&key);
             return;
         }
-        self.start_remote_scan(true);
+        self.start_remote_scan();
     }
 
     /// Put the count that was on screen when a scan was left back in the status label.
@@ -290,9 +284,8 @@ impl App {
         let root = loader.root.clone();
         let repo = loader.repo.clone();
         let seq = loader.seq;
-        let files_only = loader.files_only;
         let scan = parser.snapshot();
-        self.remember_partial(&root, &repo, seq, &scan, files_only);
+        self.remember_partial(&root, &repo, seq, &scan);
     }
 
     /// Read the repository names again even when a listing is cached. The rows on screen
@@ -310,7 +303,7 @@ impl App {
         // Only this folder's scan is replaced. A detached read of an ancestor or a child
         // keeps running; its result is merged with this refresh by sequence number.
         log::info!(target: "cvsdesk::remote", "phase=refresh cached_kept=1");
-        self.start_remote_scan(false);
+        self.start_remote_scan();
     }
 
     /// A command that can change the names on the server has finished. The next read must
@@ -399,23 +392,15 @@ impl App {
         };
         let key = loader.key.clone();
         let seq = loader.seq;
-        let files_only = loader.files_only;
         let found = self.remote_found;
         // Keep the names found so far even though the reply is not finished. Returning to
-        // this folder then shows them while the detached scan continues below it.
-        self.remember_partial(
-            &loader.root,
-            &loader.repo,
-            seq,
-            &parser.snapshot(),
-            loader.files_only,
-        );
+        // this folder then shows them while the detached scan continues.
+        self.remember_partial(&loader.root, &loader.repo, seq, &parser.snapshot());
         self.detached.push(Detached {
             key,
             seq,
             token: loader.token(),
             accept: true,
-            files_only,
             found,
         });
         let tx = self.remote_done_tx.clone();
@@ -449,7 +434,6 @@ impl App {
                 root: loader.root.clone(),
                 repo: loader.repo.clone(),
                 seq: loader.seq,
-                files_only: loader.files_only,
                 scan,
                 outcome,
                 error,
@@ -467,16 +451,11 @@ impl App {
         self.cap_detached();
     }
 
-    /// Keep at most [`MAX_DETACHED`] background reads. A files-only read is dropped before
-    /// a full subtree read; the partial listing already in the cache stays either way.
+    /// Keep at most [`MAX_DETACHED`] background reads. The oldest one is dropped first;
+    /// the partial listing already in the cache stays either way.
     fn cap_detached(&mut self) {
         while self.detached.len() > MAX_DETACHED {
-            let at = self
-                .detached
-                .iter()
-                .position(|scan| scan.files_only)
-                .unwrap_or(0);
-            let old = self.detached.remove(at);
+            let old = self.detached.remove(0);
             old.token.cancel();
             log::debug!(target: "cvsdesk::remote", "phase=detach result=capped");
         }
@@ -502,7 +481,7 @@ impl App {
         self.remote_found = 0;
     }
 
-    fn start_remote_scan(&mut self, files_only: bool) {
+    fn start_remote_scan(&mut self) {
         // Dropping the old loader cancels a scan that is already running.
         self.remote = None;
         self.remote_seq = self.remote_seq.wrapping_add(1);
@@ -518,7 +497,6 @@ impl App {
             &self.root,
             &self.repository,
             self.remote_seq,
-            files_only,
         ));
     }
 
@@ -530,12 +508,11 @@ impl App {
         }
         self.remote_state = RemoteState::Stopped;
         if let Some(parser) = self.remote_parser.take() {
-            let files_only = self.remote.as_ref().is_some_and(|loader| loader.files_only);
             let scan = parser.finish();
             let root = self.root.clone();
             let repo = self.repository.clone();
             let seq = self.remote_seq;
-            self.remember_partial(&root, &repo, seq, &scan, files_only);
+            self.remember_partial(&root, &repo, seq, &scan);
             self.apply_remote_partial(&scan.listing);
             self.remote = None;
             self.remote_lines.clear();
@@ -623,19 +600,9 @@ impl App {
         let ok = matches!(&finished, Ok(0)) && error.is_none();
         let mut files_entry = None;
         if ok {
-            if loader.files_only {
-                files_entry = self.remember_files(&loader.root, &loader.repo, loader.seq, &scan);
-            } else {
-                self.remember_complete(&loader.root, &loader.repo, loader.seq, &scan);
-            }
+            files_entry = self.remember_files(&loader.root, &loader.repo, loader.seq, &scan);
         } else if !missing {
-            self.remember_partial(
-                &loader.root,
-                &loader.repo,
-                loader.seq,
-                &scan,
-                loader.files_only,
-            );
+            self.remember_partial(&loader.root, &loader.repo, loader.seq, &scan);
         } else {
             self.remote_cache.forget_subtree(&loader.root, &loader.repo);
         }
@@ -644,20 +611,12 @@ impl App {
             Ok(0) if error.is_none() => {
                 log::info!(
                     target: "cvsdesk::remote",
-                    "phase=end code=0 found={} lines={} files_only={} elapsed_ms={}",
+                    "phase=end code=0 found={} lines={} elapsed_ms={}",
                     self.remote_found,
                     line_count,
-                    loader.files_only,
                     elapsed
                 );
-                if loader.files_only {
-                    self.apply_files_only(&scan, files_entry);
-                } else {
-                    self.apply_remote_listing(scan.listing);
-                    // Refresh read names for the whole subtree; the open folder still
-                    // needs its revision details, and one small read fills them.
-                    self.start_remote_scan(true);
-                }
+                self.apply_files_only(&scan, files_entry);
             }
             Ok(0) if missing => {
                 let error = error.unwrap_or_default();
@@ -746,8 +705,7 @@ impl App {
             return;
         }
         if let Some(entry) = self.remote_cache.peek(&key) {
-            let newer = entry.seq > finished.seq;
-            if newer && (finished.files_only || entry.complete) {
+            if entry.seq > finished.seq {
                 log::debug!(
                     target: "cvsdesk::remote",
                     "phase=detach-end result=older seq={}",
@@ -760,30 +718,10 @@ impl App {
         let ok = matches!(&finished.outcome, Ok(0)) && finished.error.is_none();
         let current = finished.root == self.root && finished.repo == self.repository;
         if ok {
-            if finished.files_only {
-                let stored = self.remember_files(
-                    &finished.root,
-                    &finished.repo,
-                    finished.seq,
-                    &finished.scan,
-                );
-                if current && self.remote.is_none() {
-                    self.apply_files_only(&finished.scan, stored);
-                }
-            } else {
-                self.remember_complete(
-                    &finished.root,
-                    &finished.repo,
-                    finished.seq,
-                    &finished.scan,
-                );
-                if current && self.remote.is_none() {
-                    self.apply_remote_listing(finished.scan.listing.clone());
-                    self.remote_state = RemoteState::Ready;
-                    if self.remote_enabled {
-                        self.start_remote_scan(true);
-                    }
-                }
+            let stored =
+                self.remember_files(&finished.root, &finished.repo, finished.seq, &finished.scan);
+            if current && self.remote.is_none() {
+                self.apply_files_only(&finished.scan, stored);
             }
         } else if missing {
             self.remote_cache
@@ -797,13 +735,7 @@ impl App {
                 );
             }
         } else {
-            self.remember_partial(
-                &finished.root,
-                &finished.repo,
-                finished.seq,
-                &finished.scan,
-                finished.files_only,
-            );
+            self.remember_partial(&finished.root, &finished.repo, finished.seq, &finished.scan);
             if current && self.remote.is_none() {
                 let stopped = self.remote_state == RemoteState::Stopped;
                 self.apply_remote_partial(&finished.scan.listing);
@@ -945,35 +877,22 @@ impl App {
         self.apply_remote_names(&found);
     }
 
-    /// Show a read that listed the folder's files but not its folders. A listing whose
-    /// folders were read before stays complete; one that never had them is shown as
-    /// partial, and Refresh reads the whole subtree to fill them in.
+    /// Show a finished read. Its file list is the folder's whole file list, so names the
+    /// server no longer has drop off; the folders already known stay, and the working copy
+    /// supplies the folder's own children.
     fn apply_files_only(&mut self, scan: &Scan, stored: Option<Arc<server_cache::Entry>>) {
         if let Some(entry) = stored.or_else(|| {
             self.remote_cache
                 .peek(&server_cache::key(&self.root, &self.repository))
         }) {
-            if entry.complete {
-                self.apply_remote_listing(entry.listing.clone());
-            } else {
-                self.apply_remote_partial(&entry.listing);
-                self.remote_state = RemoteState::Stopped;
-                self.remote_pending.clear();
-                self.status = format!(
-                    "{} server name(s) read; Refresh server list checks the folders",
-                    entry.listing.files.len()
-                );
-            }
+            self.apply_remote_listing(entry.listing.clone());
             return;
         }
-        self.apply_remote_partial(&scan.listing);
-        self.remote_state = RemoteState::Stopped;
-        self.remote_pending.clear();
-        self.status = "Server names read; Refresh server list checks the folders".into();
+        self.apply_remote_listing(scan.listing.clone());
     }
 
-    /// Keep the files of a read that did not look below the folder. The folders already
-    /// known stay, so a later files-only read cannot erase them.
+    /// Keep the files of a read that stayed in the folder. The folders already known stay,
+    /// so a later read cannot erase them.
     fn remember_files(
         &mut self,
         root: &str,
@@ -996,55 +915,9 @@ impl App {
         Some(entry)
     }
 
-    /// Store a finished scan for this folder and every folder below it, then drop cached
-    /// children the server no longer reported.
-    fn remember_complete(&mut self, root: &str, repo: &str, seq: u64, scan: &Scan) {
-        let now = server_cache::now();
-        let current = server_cache::key(root, repo);
-        if scan.listing.files.len() + scan.listing.dirs.len() > server_cache::MAX_NAMES {
-            return;
-        }
-        self.remote_cache.touch_ancestors(root, repo);
-        if !self.remote_cache.put_complete(
-            current.clone(),
-            scan.listing.clone(),
-            now,
-            seq,
-            Some(&current),
-        ) {
-            return;
-        }
-        let mut keep: HashSet<String> = HashSet::from([repo.to_string()]);
-        for (relative, listing) in &scan.folders {
-            let folder = join_repository(repo, relative);
-            keep.insert(folder.clone());
-            self.remote_cache.put_complete(
-                server_cache::key(root, &folder),
-                listing.clone(),
-                now,
-                seq,
-                Some(&current),
-            );
-        }
-        let pruned = self.remote_cache.retain_descendants(root, repo, &keep, seq);
-        log::info!(
-            target: "cvsdesk::remote",
-            "phase=cache result=complete folders={} pruned={pruned}",
-            scan.folders.len() + 1
-        );
-    }
-
-    /// Store the names a stopped scan found so far. A partial listing only grows. A
-    /// files-only read never downgrades a complete folder list, because it never tried to
-    /// read that list.
-    fn remember_partial(
-        &mut self,
-        root: &str,
-        repo: &str,
-        seq: u64,
-        scan: &Scan,
-        files_only: bool,
-    ) {
+    /// Store the names a stopped scan found so far. A partial listing only grows, and it
+    /// never downgrades a finished file list, because the stopped read never completed.
+    fn remember_partial(&mut self, root: &str, repo: &str, seq: u64, scan: &Scan) {
         let now = server_cache::now();
         let current = server_cache::key(root, repo);
         self.remote_cache.touch_ancestors(root, repo);
@@ -1054,7 +927,7 @@ impl App {
             now,
             seq,
             Some(&current),
-            files_only,
+            true,
         );
         for (relative, listing) in &scan.folders {
             let folder = join_repository(repo, relative);
@@ -1064,7 +937,7 @@ impl App {
                 now,
                 seq,
                 Some(&current),
-                files_only,
+                true,
             );
         }
         log::info!(
@@ -1087,9 +960,9 @@ impl App {
                 .detached
                 .iter()
                 .any(|scan| scan.key == key && scan.accept);
-        if entry.complete {
+        if entry.files_complete {
             if entry.is_fresh(now) && !checking {
-                format!("Saved names read {age}. Refresh server list to check the server.")
+                format!("Saved names read {age}. Refresh server list to read them again.")
             } else {
                 format!("Saved names read {age}; checking the server now.")
             }
@@ -1129,18 +1002,19 @@ impl App {
     }
 }
 
-/// The arguments that read a folder. A visit reads only the direct files (`-l`) and asks
-/// for their head revision, commit time and keyword mode (`-r -N`); `-N` keeps the huge
-/// symbolic-name block out of the reply. A Refresh reads the whole subtree for names only.
-fn scan_args(repo: &str, files_only: bool) -> Vec<String> {
-    let mut args = vec!["-z9".to_string(), "rlog".to_string()];
-    if files_only {
-        args.extend(["-r", "-N", "-l"].iter().map(|arg| arg.to_string()));
-    } else {
-        args.push("-R".to_string());
-    }
-    args.push(repo.to_string());
-    args
+/// The arguments that read a folder: `-l` stays on the open folder, `-N` drops the huge
+/// symbolic-name block, and `-R` keeps the reply to the RCS file names. Every read, a
+/// visit and Refresh alike, uses exactly these arguments.
+fn scan_args(repo: &str) -> Vec<String> {
+    vec![
+        "-z9".to_string(),
+        "rlog".to_string(),
+        "-r".to_string(),
+        "-N".to_string(),
+        "-l".to_string(),
+        "-R".to_string(),
+        repo.to_string(),
+    ]
 }
 
 /// True when two repository paths are the same or one is inside the other.
@@ -1364,31 +1238,32 @@ mod tests {
     }
 
     #[test]
-    fn a_names_only_cache_is_checked_for_details() {
+    fn a_finished_names_read_is_shown_without_checking_again() {
         let mut app = app_with_rows(vec![row("local.txt", false)]);
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
         app.remote_enabled = true;
         let key = server_cache::key(&app.root, &app.repository);
-        app.remote_cache.put_complete(
-            key,
-            Listing {
-                files: vec!["cached.txt".to_string()],
-                dirs: Vec::new(),
-                ..Default::default()
-            },
-            server_cache::now(),
-            1,
-            None,
-        );
+        app.remote_cache
+            .put_files(
+                key,
+                Listing {
+                    files: vec!["cached.txt".to_string()],
+                    dirs: Vec::new(),
+                    ..Default::default()
+                },
+                server_cache::now(),
+                1,
+            )
+            .expect("the names were stored");
 
         app.start_remote_listing();
 
         assert!(
-            app.remote.is_some(),
-            "a names-only entry must be read again for its revision details"
+            app.remote.is_none(),
+            "a fresh read is shown without asking the server again"
         );
-        assert_eq!(app.remote_state, RemoteState::Loading);
+        assert_eq!(app.remote_state, RemoteState::Ready);
         assert!(app.rows.iter().any(|row| row.name == "cached.txt"));
     }
 
@@ -1479,26 +1354,17 @@ mod tests {
     #[test]
     fn the_listing_reads_only_the_open_folder() {
         assert_eq!(
-            scan_args("sampleproj/docs", true),
+            scan_args("sampleproj/docs"),
             vec![
                 "-z9".to_string(),
                 "rlog".to_string(),
                 "-r".to_string(),
                 "-N".to_string(),
                 "-l".to_string(),
-                "sampleproj/docs".to_string()
-            ],
-            "a folder on top of a huge subtree must not read the whole tree"
-        );
-        assert_eq!(
-            scan_args("sampleproj/docs", false),
-            vec![
-                "-z9".to_string(),
-                "rlog".to_string(),
                 "-R".to_string(),
                 "sampleproj/docs".to_string()
             ],
-            "Refresh reads the whole subtree to learn its folders"
+            "every read, Refresh included, must stay on the open folder"
         );
     }
 
@@ -1579,69 +1445,6 @@ mod tests {
     }
 
     #[test]
-    fn a_complete_scan_caches_every_folder_in_the_reply() {
-        let mut app = app_with_rows(Vec::new());
-        let scan = Scan {
-            listing: Listing {
-                files: vec!["top.txt".to_string()],
-                dirs: vec!["sub".to_string()],
-                ..Default::default()
-            },
-            folders: vec![(
-                "sub".to_string(),
-                Listing {
-                    files: vec!["doc.txt".to_string()],
-                    dirs: Vec::new(),
-                    ..Default::default()
-                },
-            )],
-        };
-        app.remember_complete(":pserver:ann@host:/repo", "sampleproj/docs", 1, &scan);
-
-        let child = app
-            .remote_cache
-            .get(&server_cache::key(
-                ":pserver:ann@host:/repo",
-                "sampleproj/docs/sub",
-            ))
-            .expect("the child folder came from the same reply");
-        assert_eq!(child.listing.files, vec!["doc.txt"]);
-        assert!(child.complete);
-    }
-
-    #[test]
-    fn a_complete_scan_drops_a_child_the_server_no_longer_reports() {
-        let mut app = app_with_rows(Vec::new());
-        let root = ":pserver:ann@host:/repo";
-        app.remote_cache.put_complete(
-            server_cache::key(root, "sampleproj/docs/child"),
-            Listing {
-                files: vec!["gone.txt".to_string()],
-                dirs: Vec::new(),
-                ..Default::default()
-            },
-            server_cache::now(),
-            1,
-            None,
-        );
-        let scan = Scan {
-            listing: Listing {
-                files: Vec::new(),
-                dirs: vec!["sub".to_string()],
-                ..Default::default()
-            },
-            folders: vec![("sub".to_string(), Listing::default())],
-        };
-
-        app.remember_complete(root, "sampleproj/docs", 2, &scan);
-
-        assert!(app
-            .remote_cache
-            .get(&server_cache::key(root, "sampleproj/docs/child"))
-            .is_none());
-    }
-
-    #[test]
     fn a_partial_scan_does_not_drop_a_child_the_server_has_not_reported_yet() {
         let mut app = app_with_rows(Vec::new());
         let root = ":pserver:ann@host:/repo";
@@ -1666,7 +1469,7 @@ mod tests {
             folders: Vec::new(),
         };
 
-        app.remember_partial(root, "sampleproj/docs", 2, &scan, false);
+        app.remember_partial(root, "sampleproj/docs", 2, &scan);
 
         assert!(app.remote_cache.get(&child).is_some());
     }
@@ -1683,13 +1486,13 @@ mod tests {
             },
             folders: Vec::new(),
         };
-        app.remember_complete(root, "sampleproj/docs", 5, &scan);
+        app.remember_files(root, "sampleproj/docs", 5, &scan);
         let newer = app
             .remote_cache
             .get(&server_cache::key(root, "sampleproj/docs"))
             .expect("the first scan was cached");
 
-        app.remember_complete(root, "sampleproj/docs", 4, &scan);
+        app.remember_files(root, "sampleproj/docs", 4, &scan);
 
         let entry = app
             .remote_cache
@@ -1709,7 +1512,6 @@ mod tests {
             seq: 3,
             token: CancelToken::default(),
             accept: true,
-            files_only: false,
             found: 0,
         });
 
@@ -1717,7 +1519,6 @@ mod tests {
             root: app.root.clone(),
             repo: app.repository.clone(),
             seq: 3,
-            files_only: false,
             scan: Scan {
                 listing: Listing {
                     files: vec!["late.txt".to_string()],
@@ -1791,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_files_only_read_of_a_partial_folder_stays_partial() {
+    fn a_finished_read_turns_a_stopped_folder_into_a_full_listing() {
         let mut app = app_with_rows(vec![row("local.txt", false)]);
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
@@ -1822,15 +1623,16 @@ mod tests {
         let stored = app.remember_files(&root, &repo, 2, &scan);
         app.apply_files_only(&scan, stored);
 
-        assert_eq!(app.remote_state, RemoteState::Stopped);
-        assert!(app.status.contains("Refresh"));
+        assert_eq!(app.remote_state, RemoteState::Ready);
+        assert!(!app.status.contains("Refresh"));
         assert!(app
             .rows
             .iter()
             .any(|row| row.name == "server" && row.is_dir));
         assert!(app.rows.iter().any(|row| row.name == "new.txt"));
+        assert!(!app.rows.iter().any(|row| row.name == "old.txt"));
         let entry = app.remote_cache.peek(&key).expect("the files were stored");
-        assert!(!entry.complete);
+        assert!(entry.files_complete);
         assert_eq!(entry.listing.dirs, vec!["server"]);
     }
 
@@ -1850,7 +1652,6 @@ mod tests {
             seq: 4,
             token: CancelToken::default(),
             accept: true,
-            files_only: false,
             found: 0,
         });
 
@@ -1858,7 +1659,6 @@ mod tests {
             root: app.root.clone(),
             repo: app.repository.clone(),
             seq: 4,
-            files_only: false,
             scan: Scan::default(),
             outcome: Ok(0),
             error: Some("cvs rlog: cannot find module `sampleproj/docs'".to_string()),
@@ -1891,7 +1691,6 @@ mod tests {
             seq: 1,
             token: CancelToken::default(),
             accept: true,
-            files_only: false,
             found: 0,
         });
 
@@ -1932,7 +1731,7 @@ mod tests {
         assert_eq!(app.remote_state, RemoteState::Loading);
     }
 
-    fn test_loader(root: &str, repo: &str, seq: u64, files_only: bool) -> (Loader, Sender<Msg>) {
+    fn test_loader(root: &str, repo: &str, seq: u64) -> (Loader, Sender<Msg>) {
         let (tx, rx) = channel();
         (
             Loader {
@@ -1941,7 +1740,6 @@ mod tests {
                 root: root.to_string(),
                 repo: repo.to_string(),
                 seq,
-                files_only,
                 started: Instant::now(),
                 cancel: CancelToken::default(),
             },
@@ -1955,7 +1753,7 @@ mod tests {
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
         let key = server_cache::key(&app.root, &app.repository);
-        let (loader, tx) = test_loader(&app.root, &app.repository, 7, false);
+        let (loader, tx) = test_loader(&app.root, &app.repository, 7);
         let mut parser = Parser::new(&app.repository, "/repo");
         for line in [
             "cvs rlog: Logging sampleproj/docs",
@@ -1979,7 +1777,6 @@ mod tests {
         assert_eq!(entry.listing.files, vec!["readme.txt"]);
         assert_eq!(app.detached.len(), 1);
         assert_eq!(app.detached[0].found, 3);
-        assert!(!app.detached[0].files_only);
         assert_eq!(app.remote_found, 0);
         drop(tx);
     }
@@ -1990,7 +1787,7 @@ mod tests {
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
         let key = server_cache::key(&app.root, &app.repository);
-        let (loader, tx) = test_loader(&app.root, &app.repository, 8, false);
+        let (loader, tx) = test_loader(&app.root, &app.repository, 8);
         let mut parser = Parser::new(&app.repository, "/repo");
         parser.push("cvs rlog: Logging sampleproj/docs/server");
         app.remote = Some(loader);
@@ -2031,7 +1828,6 @@ mod tests {
             seq: 1,
             token: CancelToken::default(),
             accept: true,
-            files_only: false,
             found: 9,
         });
 
@@ -2050,53 +1846,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_scan_fills_a_child_that_a_newer_files_only_read_left_empty() {
-        let mut app = app_with_rows(Vec::new());
-        app.root = ":pserver:ann@host:/repo".to_string();
-        app.repository = "sampleproj/docs".to_string();
-        let child = server_cache::key(&app.root, "sampleproj/docs/sub");
-        app.remote_cache
-            .put_files(
-                child.clone(),
-                Listing {
-                    files: vec!["new.txt".to_string()],
-                    dirs: Vec::new(),
-                    ..Default::default()
-                },
-                server_cache::now(),
-                6,
-            )
-            .expect("the files-only read was stored");
-        let scan = Scan {
-            listing: Listing {
-                files: Vec::new(),
-                dirs: vec!["sub".to_string()],
-                ..Default::default()
-            },
-            folders: vec![(
-                "sub".to_string(),
-                Listing {
-                    files: vec!["old.txt".to_string()],
-                    dirs: vec!["child".to_string()],
-                    ..Default::default()
-                },
-            )],
-        };
-        let root = app.root.clone();
-
-        app.remember_complete(&root, "sampleproj/docs", 5, &scan);
-
-        let entry = app.remote_cache.peek(&child).expect("the child was cached");
-        assert!(entry.complete);
-        assert_eq!(entry.listing.dirs, vec!["child"]);
-        assert_eq!(
-            entry.listing.files,
-            vec!["new.txt"],
-            "the newer files-only read still owns the file list"
-        );
-    }
-
-    #[test]
     fn forgetting_names_keeps_unrelated_background_scans() {
         let mut app = app_with_rows(Vec::new());
         app.root = ":pserver:ann@host:/repo".to_string();
@@ -2107,7 +1856,6 @@ mod tests {
             seq,
             token: CancelToken::default(),
             accept: true,
-            files_only: false,
             found: 0,
         };
         app.detached = vec![
@@ -2128,38 +1876,31 @@ mod tests {
     }
 
     #[test]
-    fn the_detached_queue_drops_a_files_only_read_before_a_full_scan() {
+    fn the_detached_queue_drops_the_oldest_read() {
         let mut app = app_with_rows(Vec::new());
         app.root = ":pserver:ann@host:/repo".to_string();
         app.repository = "sampleproj/docs".to_string();
         let root = app.root.clone();
-        let detached = |repo: &str, seq: u64, files_only: bool| Detached {
+        let detached = |repo: &str, seq: u64| Detached {
             key: server_cache::key(&root, repo),
             seq,
             token: CancelToken::default(),
             accept: true,
-            files_only,
             found: 0,
         };
         app.detached = vec![
-            detached("sampleproj/docs", 1, false),
-            detached("sampleproj/one", 2, true),
-            detached("sampleproj/two", 3, true),
-            detached("sampleproj/three", 4, true),
-            detached("sampleproj/four", 5, true),
+            detached("sampleproj/docs", 1),
+            detached("sampleproj/one", 2),
+            detached("sampleproj/two", 3),
+            detached("sampleproj/three", 4),
+            detached("sampleproj/four", 5),
         ];
 
         app.cap_detached();
 
         assert_eq!(app.detached.len(), MAX_DETACHED);
-        assert!(
-            app.detached.iter().any(|scan| !scan.files_only),
-            "the full subtree read stays"
-        );
-        assert_eq!(
-            app.detached.iter().filter(|scan| scan.files_only).count(),
-            MAX_DETACHED - 1
-        );
+        assert_eq!(app.detached[0].seq, 2, "the oldest read was dropped");
+        assert_eq!(app.detached[MAX_DETACHED - 1].seq, 5);
     }
 
     #[test]
@@ -2177,14 +1918,13 @@ mod tests {
         };
         let root = app.root.clone();
         let repo = app.repository.clone();
-        app.remember_complete(&root, &repo, 5, &newer);
+        app.remember_files(&root, &repo, 5, &newer);
         let key = server_cache::key(&app.root, &app.repository);
         app.detached.push(Detached {
             key,
             seq: 3,
             token: CancelToken::default(),
             accept: true,
-            files_only: false,
             found: 0,
         });
 
@@ -2192,7 +1932,6 @@ mod tests {
             root: app.root.clone(),
             repo: app.repository.clone(),
             seq: 3,
-            files_only: false,
             scan: Scan {
                 listing: Listing {
                     files: vec!["old.txt".to_string()],
@@ -2244,7 +1983,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let loader = Loader::start(&dir, "", "mod", 1, true);
+        let loader = Loader::start(&dir, "", "mod", 1);
         let mut failure = None;
         let mut code = None;
         loop {
