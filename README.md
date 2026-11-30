@@ -9,29 +9,55 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
 CVS Desk is a Windows desktop front end for CVS, written in Rust with egui. It ships with its
-own CVS client, so the desktop program does not need an external `cvs.exe`.
+own CVS client, so the desktop program does not need an external `cvs.exe`. The diff, file
+history and tag tools are part of the window instead of separate programs.
 
 CVS Desk is at version 0.1. The window and the bundled client are usable today; expect details
 to change before 1.0.
 
 ![CVS Desk main window](docs/screenshots/main.png)
 
+<table>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/history.png"><img src="docs/screenshots/history.png" width="100%" alt="File History"></a>
+      <br>
+      <sub><b>File History.</b> Revisions, branches, tags and details in one window.</sub>
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/diff.png"><img src="docs/screenshots/diff.png" width="100%" alt="Side-by-side diff"></a>
+      <br>
+      <sub><b>Diff.</b> Any two revisions side by side, with no external diff tool.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/tags.png"><img src="docs/screenshots/tags.png" width="100%" alt="Tags and branches"></a>
+      <br>
+      <sub><b>Tags.</b> Browse, create and delete tags or branches.</sub>
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/checkout.png"><img src="docs/screenshots/checkout.png" width="100%" alt="Checkout"></a>
+      <br>
+      <sub><b>Checkout.</b> Connect and pick a module; the client is built in.</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
-- Folder tree and file list with per-file state: modified, added, missing, unmodified, and more.
+- Folder navigation and file list with per-file state: modified, added, missing, unmodified, and
+  more.
 - Update, commit, diff, log, status, annotate, history, tag, and branch operations.
 - Revision graph and tag browser.
-- Checkout, import, release, and repository browsing.
+- Checkout, import, and repository browsing. Less common commands, such as `release`, remain in
+  the bundled `cvs.exe`.
 - Built-in `cvs` client with `:pserver:` and `:ext:` support, `.cvspass`, the Windows CVSNT
   password store, `~/.cvsrc`, and Gzip-stream compression.
 - Reads GBK and UTF-8 control files, so Chinese file names work.
 - Works without a server by opening a generated sample working copy.
 - **Help > Check for Updates** reads the latest release from GitHub, checks the package's
   SHA-256, and replaces the two programs in place; the next start deletes the old copy.
-
-| Revision graph | Preferences |
-|---|---|
-| ![Revision graph](docs/screenshots/graph.png) | ![Preferences](docs/screenshots/preferences.png) |
 
 ## Getting a working copy
 

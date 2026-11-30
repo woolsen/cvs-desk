@@ -47,16 +47,25 @@ README images and a look at a dialog need no CVS server. A release build has non
 and the code they reach is not compiled in:
 
 ```text
+set TMP=C:\cvsdesk-demo
+set TEMP=C:\cvsdesk-demo
 cargo run -- --screenshot docs/screenshots/main.png
-cargo run -- --screenshot docs/screenshots/graph.png --show-graph
-cargo run -- --screenshot docs/screenshots/preferences.png --show-prefs
-cargo run -- --show-checkout
+cargo run -- --screenshot docs/screenshots/history.png --show-graph
+cargo run -- --screenshot docs/screenshots/diff.png --show-diff
+cargo run -- --screenshot docs/screenshots/tags.png --show-tags
+cargo run -- --screenshot docs/screenshots/checkout.png --show-checkout
+cargo run -- --show-prefs
 cargo run -- --show-credentials
-cargo run -- --show-tags
 cargo run -- --show-update
 cargo run -- --show-about
 cargo run -- --font-info
 ```
+
+Set `TMP` and `TEMP` to a fictional folder before the commands (in PowerShell, set
+`$env:TMP` and `$env:TEMP`). A screenshot run opens the generated sample working copy and
+ignores the folder this machine opened last, so no account name or real path appears in an
+image. The history and diff windows are drawn inside the main window for the photograph; a
+normal run opens them as separate windows.
 
 Run `cargo fmt` before sending a pull request. CI also runs `cargo fmt --check`,
 `cargo build --locked --all-targets`, and `cargo test --locked` on `windows-latest`.
