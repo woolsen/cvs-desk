@@ -47,8 +47,15 @@ pub(super) enum Dialog {
     About,
     /// The Software Update window. Its run lives in `App::update`.
     Update,
-    /// A destructive action waiting for the reader to confirm it.
-    Confirm(Box<confirm::ConfirmState>),
+    /// A destructive action waiting for the reader to confirm it. The window only
+    /// draws these fields; `action` says what a confirmation runs.
+    Confirm {
+        title: String,
+        message: String,
+        confirm_label: String,
+        names: Vec<String>,
+        action: confirm::ConfirmAction,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,7 +132,13 @@ impl App {
                     Some(job) => update::show(ctx, job),
                     None => Some(DialogAction::Close),
                 },
-                Dialog::Confirm(state) => confirm::show(ctx, state),
+                Dialog::Confirm {
+                    title,
+                    message,
+                    confirm_label,
+                    names,
+                    ..
+                } => confirm::show(ctx, title, message, confirm_label, names),
             }
         };
         if let Some(a) = action {
@@ -216,7 +229,14 @@ impl App {
             }
             DialogAction::Import => import::apply(self, d),
             DialogAction::Commit => commit::apply(self, d),
-            DialogAction::ConfirmRun => confirm::apply(self, d),
+            DialogAction::ConfirmRun => {
+                if let Dialog::Confirm { names, action, .. } = d {
+                    match action {
+                        confirm::ConfirmAction::Command(cmd) => self.cvs_command_names(cmd, names),
+                        confirm::ConfirmAction::Trash => self.trash_names(names),
+                    }
+                }
+            }
             DialogAction::CredentialsLogin => credentials::apply(self, d),
             DialogAction::SavePrefs => preferences::apply(self, d),
             DialogAction::RunLine => command_line::apply(self, d),

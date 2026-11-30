@@ -1646,10 +1646,10 @@ mod tests {
             root.join("a.txt").exists(),
             "nothing may leave the disk before the user confirms"
         );
-        let Some(Dialog::Confirm(state)) = &app.dialog else {
+        let Some(Dialog::Confirm { names, .. }) = &app.dialog else {
             panic!("Delete must ask before it moves the row to the trash");
         };
-        assert_eq!(state.names, ["a.txt"]);
+        assert_eq!(names.as_slice(), ["a.txt"]);
         std::fs::remove_dir_all(&root).ok();
     }
 

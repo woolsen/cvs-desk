@@ -12,7 +12,7 @@ use cvsdesk::entries::{Origin, State};
 use cvsdesk::history::History;
 
 use crate::app::dialogs::checkout;
-use crate::app::dialogs::confirm::{ConfirmKind, ConfirmState};
+use crate::app::dialogs::confirm::{counted, ConfirmAction};
 use crate::app::dialogs::credentials;
 use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
@@ -230,12 +230,29 @@ impl App {
             self.cvs_command_names(cmd, files);
             return;
         }
-        let kind = match cmd {
-            Cmd::Remove => ConfirmKind::Remove,
-            Cmd::Unedit => ConfirmKind::Unedit,
+        let (title, message, confirm_label) = match cmd {
+            Cmd::Remove => (
+                format!("Remove {}?", counted(files.len(), "file")),
+                "cvs will delete these files from the working copy and mark them as removed. Commit the removal to tell the server.",
+                "Remove",
+            ),
+            Cmd::Unedit => (
+                format!(
+                    "Discard local edits to {}?",
+                    counted(files.len(), "file")
+                ),
+                "Local changes to these files will be discarded and they will stop being marked as edited. This cannot be undone.",
+                "Unedit",
+            ),
             _ => return,
         };
-        self.open_dialog(Dialog::Confirm(Box::new(ConfirmState::new(kind, files))));
+        self.open_dialog(Dialog::Confirm {
+            title,
+            message: message.to_string(),
+            confirm_label: confirm_label.to_string(),
+            names: files,
+            action: ConfirmAction::Command(cmd),
+        });
     }
 
     pub(super) fn request_move_to_trash(&mut self) {
@@ -250,10 +267,13 @@ impl App {
                 .push("Select the files to move to the trash first.".into());
             return;
         }
-        self.open_dialog(Dialog::Confirm(Box::new(ConfirmState::new(
-            ConfirmKind::Trash,
+        self.open_dialog(Dialog::Confirm {
+            title: format!("Move {} to the Trash?", counted(names.len(), "item")),
+            message: "These files and folders will be moved to the Windows Trash. You can restore them from there until the Trash is emptied.".to_string(),
+            confirm_label: "Move to Trash".to_string(),
             names,
-        ))));
+            action: ConfirmAction::Trash,
+        });
     }
 
     /// Update this folder and everything below it, whatever is selected. cvs updates

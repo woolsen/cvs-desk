@@ -2337,11 +2337,14 @@ fn remove_asks_before_it_starts_a_command() {
 
     app.request_remove();
 
-    let Some(Dialog::Confirm(state)) = &app.dialog else {
+    let Some(Dialog::Confirm { names, action, .. }) = &app.dialog else {
         panic!("Remove must open a confirmation, not run at once");
     };
-    assert_eq!(state.kind, super::dialogs::confirm::ConfirmKind::Remove);
-    assert_eq!(state.names, ["alpha.txt", "beta.txt"]);
+    assert_eq!(
+        action,
+        &super::dialogs::confirm::ConfirmAction::Command(Cmd::Remove)
+    );
+    assert_eq!(names.as_slice(), ["alpha.txt", "beta.txt"]);
     assert!(!app.runner.running);
     assert!(
         app.rx.is_none(),
@@ -2356,11 +2359,14 @@ fn unedit_asks_before_it_starts_a_command() {
 
     app.request_unedit();
 
-    let Some(Dialog::Confirm(state)) = &app.dialog else {
+    let Some(Dialog::Confirm { names, action, .. }) = &app.dialog else {
         panic!("Unedit must open a confirmation, not run at once");
     };
-    assert_eq!(state.kind, super::dialogs::confirm::ConfirmKind::Unedit);
-    assert_eq!(state.names, ["alpha.txt"]);
+    assert_eq!(
+        action,
+        &super::dialogs::confirm::ConfirmAction::Command(Cmd::Unedit)
+    );
+    assert_eq!(names.as_slice(), ["alpha.txt"]);
     assert!(
         app.rx.is_none(),
         "no cvs command may start before the user confirms"
@@ -2383,11 +2389,11 @@ fn trash_asks_before_it_deletes_a_file() {
         root.join("gone.txt").exists(),
         "nothing may be deleted before the user confirms"
     );
-    let Some(Dialog::Confirm(state)) = &app.dialog else {
+    let Some(Dialog::Confirm { names, action, .. }) = &app.dialog else {
         panic!("Move To Trash must open a confirmation, not run at once");
     };
-    assert_eq!(state.kind, super::dialogs::confirm::ConfirmKind::Trash);
-    assert_eq!(state.names, ["gone.txt"]);
+    assert_eq!(action, &super::dialogs::confirm::ConfirmAction::Trash);
+    assert_eq!(names.as_slice(), ["gone.txt"]);
 
     fs::remove_dir_all(&root).ok();
 }
@@ -2426,7 +2432,11 @@ fn a_confirmed_trash_uses_the_names_captured_when_the_window_opened() {
     // to the rows it named.
     app.selected = HashSet::from([0, 1]);
     let dialog = app.dialog.take().expect("the confirmation is open");
-    super::dialogs::confirm::apply(&mut app, dialog);
+    let Dialog::Confirm { names, action, .. } = dialog else {
+        panic!("the confirmation is open");
+    };
+    assert_eq!(action, super::dialogs::confirm::ConfirmAction::Trash);
+    app.trash_names(names);
 
     assert!(!root.join("gone.txt").exists(), "the named file goes");
     assert!(
