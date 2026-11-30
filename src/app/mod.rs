@@ -365,21 +365,24 @@ impl App {
 
         // An update keeps the image it replaced until the next start: Windows cannot
         // delete a running file. This start deletes it, along with any copy an
-        // interrupted install left behind.
-        if let Some(dir) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
-        {
-            match cvsdesk::update::cleanup(&dir) {
-                Ok(0) => {}
-                Ok(removed) => {
-                    log::info!(target: "cvsdesk::update", "phase=cleanup removed={removed}")
+        // interrupted install left behind. Only a portable copy replaces its own files;
+        // an installed copy leaves this to its setup, and its folder is not writable.
+        if cvsdesk::layout::install().is_portable() {
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+            {
+                match cvsdesk::update::cleanup(&dir) {
+                    Ok(0) => {}
+                    Ok(removed) => {
+                        log::info!(target: "cvsdesk::update", "phase=cleanup removed={removed}")
+                    }
+                    Err(error) => log::warn!(
+                        target: "cvsdesk::update",
+                        "phase=cleanup result=error {}",
+                        cvsdesk::diag::scalar(&error)
+                    ),
                 }
-                Err(error) => log::warn!(
-                    target: "cvsdesk::update",
-                    "phase=cleanup result=error {}",
-                    cvsdesk::diag::scalar(&error)
-                ),
             }
         }
 

@@ -9,6 +9,7 @@ pub mod entries;
 pub mod filekind;
 pub mod graph;
 pub mod history;
+pub mod layout;
 pub mod prefs;
 pub mod remote;
 pub mod server_cache;

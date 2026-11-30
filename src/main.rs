@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 //! The window: menu bar, folder pane, file list, output pane and dialogs.
 //!
 //! Everything that has a rule worth checking lives in the `cvsdesk` library (see `lib.rs`);

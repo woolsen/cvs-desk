@@ -1,5 +1,6 @@
-//! The settings CVS Desk keeps, in a TOML file beside the program. The root a folder's
-//! commands use is not one of them: it comes from that folder's `CVS/Root`. The
+//! The settings CVS Desk keeps, in a TOML file the layout module chooses: beside the
+//! programs for a portable copy, and in `%APPDATA%\CVSDesk` for an installed one. The root
+//! a folder's commands use is not one of them: it comes from that folder's `CVS/Root`. The
 //! connection fields and the recent-root list only feed the Checkout, Import and Login
 //! windows. The `P_*` names are kept stable for compatibility with existing settings files,
 //! and the older `NAME = value` text file still loads.
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::entries::{build_cvsroot, ConnKind};
+use crate::layout;
 
 /// Which side of the working copy the file list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,18 +166,17 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    /// Where CVS Desk keeps its settings: a TOML file beside the program. The older
-    /// `NAME = value` text file is only read, so an existing install keeps its settings
-    /// and writes them as TOML from then on.
+    /// Where CVS Desk keeps its settings: beside the programs for a portable copy, and
+    /// under `%APPDATA%\CVSDesk` for an installed one. The older `NAME = value` text file
+    /// is only read, so an existing install keeps its settings and writes them as TOML
+    /// from then on.
     pub fn settings_file() -> Option<std::path::PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.join("cvsdesk-settings.toml"))
+        layout::settings_file()
     }
 
-    /// The settings file written before the TOML format.
-    pub fn legacy_settings_file() -> Option<std::path::PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.join("cvsdesk-settings.txt"))
+    /// Files an older copy may have written, in the order they are worth trying.
+    pub fn legacy_settings_files() -> Vec<PathBuf> {
+        layout::legacy_settings_files()
     }
 
     /// Write the settings out as TOML, keeping any key this version does not know.
@@ -262,21 +263,29 @@ impl Prefs {
                 ),
             }
         }
-        let path = Self::legacy_settings_file()?;
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                log::info!(target: "cvsdesk::settings", "phase=load source=legacy");
-                Some(Self::from_settings_text(&text))
+        let current = Self::settings_file();
+        for legacy in Self::legacy_settings_files() {
+            if current.as_ref().is_some_and(|path| path == &legacy) {
+                continue;
             }
-            Err(error) => {
-                log::debug!(
+            match std::fs::read_to_string(&legacy) {
+                Ok(text) => {
+                    log::info!(target: "cvsdesk::settings", "phase=load source=legacy");
+                    return Some(Self::from_settings_text(&text));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => log::debug!(
                     target: "cvsdesk::settings",
-                    "phase=load source=none kind={:?}",
+                    "phase=load source=legacy kind={:?}",
                     error.kind()
-                );
-                None
+                ),
             }
         }
+        log::debug!(
+            target: "cvsdesk::settings",
+            "phase=load source=none kind=not-found"
+        );
+        None
     }
 
     /// The folder the last session closed on, if it is still there. A folder that has
@@ -658,13 +667,16 @@ fn read_table(path: &Path) -> Table {
             crate::diag::io_error(&error)
         ),
     }
-    let Some(legacy) = Prefs::legacy_settings_file() else {
-        return Table::new();
-    };
-    match std::fs::read_to_string(legacy) {
-        Ok(text) => table_from_settings_text(&text),
-        Err(_) => Table::new(),
+    let current = Prefs::settings_file();
+    for legacy in Prefs::legacy_settings_files() {
+        if current.as_ref().is_some_and(|path| path == &legacy) {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&legacy) {
+            return table_from_settings_text(&text);
+        }
     }
+    Table::new()
 }
 
 fn table_from_settings_text(text: &str) -> Table {
@@ -687,20 +699,31 @@ fn update_settings(edit: impl FnOnce(&mut Table)) -> std::io::Result<()> {
 }
 
 fn write_table(path: &Path, table: &Table) -> std::io::Result<()> {
-    match std::fs::write(path, table_to_toml(table)) {
+    let result = write_table_inner(path, table);
+    match &result {
         Ok(()) => {
             log::debug!(target: "cvsdesk::settings", "phase=write result=ok");
-            Ok(())
         }
         Err(error) => {
             log::warn!(
                 target: "cvsdesk::settings",
                 "phase=write result=error {}",
-                crate::diag::io_error(&error)
+                crate::diag::io_error(error)
             );
-            Err(error)
         }
     }
+    result
+}
+
+fn write_table_inner(path: &Path, table: &Table) -> std::io::Result<()> {
+    // An installed copy writes into `%APPDATA%\CVSDesk`, which does not exist before the
+    // first save.
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, table_to_toml(table))
 }
 
 fn table_to_toml(table: &Table) -> String {
@@ -774,7 +797,12 @@ mod tests {
             path.file_name().and_then(|name| name.to_str()),
             Some("cvsdesk-settings.toml")
         );
-        let old = Prefs::legacy_settings_file().expect("the old settings path");
+        let old = Prefs::legacy_settings_files()
+            .into_iter()
+            .find(|path| {
+                path.file_name().and_then(|name| name.to_str()) == Some("cvsdesk-settings.txt")
+            })
+            .expect("the old settings path");
         assert_eq!(
             old.file_name().and_then(|name| name.to_str()),
             Some("cvsdesk-settings.txt")

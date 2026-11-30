@@ -11,6 +11,7 @@
 //! | [`prefs`] | the settings, kept in one text file beside the program |
 //! | [`graph`] | reading `cvs log` and drawing a file's revisions |
 //! | [`history`] | a file's full log: tags, branches, previous revisions |
+//! | [`layout`] | whether this copy is portable or installed, and where its settings live |
 //! | [`remote`] | the repository names one folder read holds |
 //! | [`server_cache`] | those names, kept for a week and reused when a folder opens again |
 //! | [`demo`] | a sample working folder, so the program can be tried with no server |
@@ -34,6 +35,7 @@ pub use core::entries;
 pub use core::filekind;
 pub use core::graph;
 pub use core::history;
+pub use core::layout;
 pub use core::prefs;
 pub use core::remote;
 pub use core::server_cache;
