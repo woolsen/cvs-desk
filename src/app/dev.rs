@@ -13,6 +13,8 @@ pub(crate) struct DevStartup {
     pub(crate) shot: Option<String>,
     /// Show the File History window on a saved `cvs log` reply.
     pub(crate) history: bool,
+    /// Show the diff window on a saved pair, with no server or click.
+    pub(crate) diff: bool,
     /// Open the Preferences dialog.
     pub(crate) prefs: bool,
     /// Open the Checkout dialog.

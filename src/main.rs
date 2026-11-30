@@ -144,6 +144,9 @@ fn main() -> eframe::Result<()> {
             // real `cvs log` prints.
             #[cfg(debug_assertions)]
             "--show-graph" | "--show-history" => dev.history = true,
+            // Open the diff window on a saved pair, so a check can photograph it.
+            #[cfg(debug_assertions)]
+            "--show-diff" => dev.diff = true,
             // Open the Preferences dialog at startup, so a check can photograph it.
             #[cfg(debug_assertions)]
             "--show-prefs" => dev.prefs = true,

@@ -380,17 +380,87 @@ impl HistoryState {
         state.diff_model = Some(DiffModel::build(
             FileText::from_text(
                 "main.c @ 1.4",
-                "/* sample */\n#include <stdio.h>\n\nint main(void) { return 0; }\n",
+                r#"/* sample */
+#include <stdio.h>
+#include <stdlib.h>
+static int count_words(const char *text)
+{
+    int words = 0;
+    int in_word = 0;
+    for (; *text; text++) {
+        if (*text == ' ') {
+            in_word = 0;
+        } else if (!in_word) {
+            in_word = 1;
+            words++;
+        }
+    }
+    return words;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        return 2;
+    }
+
+    printf("%d\n", count_words(argv[1]));
+    return 0;
+}
+"#,
                 "c",
             ),
             FileText::from_text(
                 "@ 1.5",
-                "/* sample */\n#include <stdio.h>\n\nint main(void) { return 1; }\n",
+                r#"/* sample */
+#include <stdio.h>
+#include <stdlib.h>
+static int count_words(const char *text)
+{
+    int words = 0;
+    int in_word = 0;
+    for (; *text; text++) {
+        if (*text == ' ' || *text == '\t') {
+            in_word = 0;
+        } else if (!in_word) {
+            in_word = 1;
+            words++;
+        }
+    }
+    return words;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <text>\n", argv[0]);
+        return 2;
+    }
+
+    printf("%d\n", count_words(argv[1]));
+    return 0;
+}
+"#,
                 "c",
             ),
             DiffOptions::default(),
         ));
         state.diff_generation = 1;
+        state
+    }
+
+    /// The same sample, with its diff window already open. `--show-diff` uses this so a
+    /// photograph does not need a server or a click.
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn demo_diff(
+        dir: std::path::PathBuf,
+        root: String,
+        file: String,
+        working: String,
+        history: History,
+    ) -> Self {
+        let mut state = Self::demo(dir, root, file, working, history);
+        state.diff_open = true;
         state
     }
 
@@ -781,39 +851,51 @@ pub(super) fn show(
     state: &mut HistoryState,
     globals: &[String],
     raise: bool,
+    embedded: bool,
 ) -> Option<DialogAction> {
     state.tick(ctx, globals);
 
     let mut action = None;
     let mut open = true;
 
-    ctx.show_viewport_immediate(
-        history_viewport_id(),
-        history_viewport(state, raise),
-        |ui, _class| {
-            egui::Panel::top("file_history_toolbar").show(ui, |ui| toolbar(ui, state, &mut action));
-            body(ui, state);
+    if embedded {
+        // A photograph has to come from the main viewport: eframe does not deliver a
+        // screenshot request to an immediate viewport. The same toolbar, list and details
+        // are drawn in a window here, so the picture shows the real history UI.
+        embedded_history_window(ctx, state, &mut action, &mut open);
+        if state.diff_open {
+            embedded_diff_window(ctx, state);
+        }
+    } else {
+        ctx.show_viewport_immediate(
+            history_viewport_id(),
+            history_viewport(state, raise),
+            |ui, _class| {
+                egui::Panel::top("file_history_toolbar")
+                    .show(ui, |ui| toolbar(ui, state, &mut action));
+                body(ui, state);
 
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
-                open = false;
-            }
-        },
-    );
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    open = false;
+                }
+            },
+        );
 
-    // A fresh native window can be created behind the parent. Ask for the front once;
-    // after that the user owns the z-order.
-    if raise && !state.raised {
-        state.raised = true;
-        ctx.send_viewport_cmd_to(history_viewport_id(), egui::ViewportCommand::Focus);
-    }
+        // A fresh native window can be created behind the parent. Ask for the front once;
+        // after that the user owns the z-order.
+        if raise && !state.raised {
+            state.raised = true;
+            ctx.send_viewport_cmd_to(history_viewport_id(), egui::ViewportCommand::Focus);
+        }
 
-    // Keep the diff window warm from the first frame of a normal run. Creating a
-    // native window and its wgpu surface is expensive, and doing it inside the frame
-    // of the Diff… click froze the window for a moment; building it here moves that
-    // cost to the frame that opens the history, while the user is already waiting for
-    // the log. A screenshot run (`raise == false`) only builds it when it is open.
-    if state.diff_open || raise {
-        diff_window(ctx, state, raise);
+        // Keep the diff window warm from the first frame of a normal run. Creating a
+        // native window and its wgpu surface is expensive, and doing it inside the frame
+        // of the Diff… click froze the window for a moment; building it here moves that
+        // cost to the frame that opens the history, while the user is already waiting for
+        // the log. A screenshot run (`raise == false`) only builds it when it is open.
+        if state.diff_open || raise {
+            diff_window(ctx, state, raise);
+        }
     }
 
     if !open {
@@ -822,6 +904,38 @@ pub(super) fn show(
         action = Some(DialogAction::Close);
     }
     action
+}
+
+/// The history window as an `egui::Window` inside the main viewport. Only a photograph
+/// uses this: the real window is the native viewport above.
+fn embedded_history_window(
+    ctx: &egui::Context,
+    state: &mut HistoryState,
+    action: &mut Option<DialogAction>,
+    open: &mut bool,
+) {
+    egui::Window::new(format!("File History — {}", state.file))
+        .id(egui::Id::unique("file_history_embedded"))
+        .open(open)
+        .default_pos([24.0, 36.0])
+        .default_size([920.0, 590.0])
+        .collapsible(false)
+        .resizable(true)
+        .show(ctx, |ui| {
+            egui::Panel::top("file_history_toolbar").show(ui, |ui| toolbar(ui, state, action));
+            body(ui, state);
+        });
+}
+
+/// The diff window as an `egui::Window` inside the main viewport, for a photograph.
+fn embedded_diff_window(ctx: &egui::Context, state: &mut HistoryState) {
+    egui::Window::new(format!("Diff — {}", state.file))
+        .id(egui::Id::unique("file_history_diff_embedded"))
+        .default_pos([30.0, 34.0])
+        .default_size([980.0, 610.0])
+        .collapsible(false)
+        .resizable(true)
+        .show(ctx, |ui| diff(ui, state));
 }
 
 /// The revision list and the details under the toolbar. The details are a bottom panel
@@ -847,9 +961,14 @@ pub(super) fn show_diff(
     state: &mut HistoryState,
     globals: &[String],
     raise: bool,
+    embedded: bool,
 ) -> Option<DialogAction> {
     state.tick(ctx, globals);
-    diff_window(ctx, state, raise);
+    if embedded {
+        embedded_diff_window(ctx, state);
+    } else {
+        diff_window(ctx, state, raise);
+    }
 
     if state.diff_open {
         return None;
@@ -1961,6 +2080,31 @@ mod tests {
             .unwrap_or_else(|| panic!("no box around {at:?}"))
     }
 
+    #[test]
+    fn the_diff_demo_opens_with_both_changes() {
+        let state = HistoryState::demo_diff(
+            std::path::PathBuf::from("."),
+            String::new(),
+            "main.c".into(),
+            "1.5".into(),
+            sample().history,
+        );
+
+        assert!(state.diff_open, "the demo must open its diff window");
+        let model = state.diff_model.as_ref().expect("the demo carries a diff");
+        assert!(
+            model.stats.added >= 2,
+            "the demo needs an added line and a replaced line: {:?}",
+            model.stats
+        );
+        assert!(
+            model.stats.removed >= 1,
+            "the replaced line needs an old side: {:?}",
+            model.stats
+        );
+        assert!(!model.hunks.is_empty(), "the diff must mark its changes");
+    }
+
     /// The demo window with a saved diff whose two sides match.
     fn demo_without_changes() -> HistoryState {
         let mut state = HistoryState::demo(
@@ -2251,7 +2395,7 @@ mod tests {
 
         let mut action = None;
         crate::app::ui::test_run(&ctx, input, |ui| {
-            action = show(ui.ctx(), &mut state, &[], false);
+            action = show(ui.ctx(), &mut state, &[], false, false);
         });
 
         assert!(
@@ -2269,7 +2413,7 @@ mod tests {
         let input = close_requested_input(egui::vec2(1100.0, 650.0));
 
         crate::app::ui::test_run(&ctx, input, |ui| {
-            let _ = show(ui.ctx(), &mut state, &[], false);
+            let _ = show(ui.ctx(), &mut state, &[], false, false);
         });
 
         assert!(!state.diff_open, "the diff must close when its window does");
@@ -2296,7 +2440,7 @@ mod tests {
         ));
 
         crate::app::ui::test_run(&ctx, input, |ui| {
-            let _ = show_diff(ui.ctx(), &mut state, &[], false);
+            let _ = show_diff(ui.ctx(), &mut state, &[], false, false);
         });
 
         let diff_shown = ctx.memory(|m| m.areas().is_visible(&window_layer(diff_viewport_id())));
@@ -2324,7 +2468,7 @@ mod tests {
 
         let mut action = None;
         crate::app::ui::test_run(&ctx, input, |ui| {
-            action = show_diff(ui.ctx(), &mut state, &[], false);
+            action = show_diff(ui.ctx(), &mut state, &[], false, false);
         });
 
         assert!(
@@ -2347,7 +2491,7 @@ mod tests {
         // A normal run keeps the diff window warm from the first frame. That pass must
         // not look like an opened window: no preview may start before the user asks.
         crate::app::ui::test_run(&ctx, input, |ui| {
-            let _ = show(ui.ctx(), &mut state, &[], true);
+            let _ = show(ui.ctx(), &mut state, &[], true, false);
         });
 
         assert!(!state.diff_open, "prewarming must not open the window");
@@ -2451,8 +2595,9 @@ mod tests {
         for expected in [
             "1.4",
             "1.5",
-            "int main(void) { return 0; }",
-            "int main(void) { return 1; }",
+            "        if (*text == ' ') {",
+            "        if (*text == ' ' || *text == '\\t') {",
+            "        fprintf(stderr, \"usage: %s <text>\\n\", argv[0]);",
         ] {
             assert!(
                 texts.iter().any(|text| text == expected),

@@ -82,7 +82,13 @@ const SRC_FILES: &[Spec] = &[
     },
 ];
 
-fn write_folder(dir: &Path, files: &[Spec], root: &str, repository: &str) -> std::io::Result<()> {
+fn write_folder(
+    dir: &Path,
+    files: &[Spec],
+    dirs: &[&str],
+    root: &str,
+    repository: &str,
+) -> std::io::Result<()> {
     let cvs = dir.join("CVS");
     fs::create_dir_all(&cvs)?;
     let mut entries = String::new();
@@ -107,6 +113,9 @@ fn write_folder(dir: &Path, files: &[Spec], root: &str, repository: &str) -> std
             stamp(recorded),
             spec.options
         ));
+    }
+    for name in dirs {
+        entries.push_str(&format!("D/{name}////\n"));
     }
     fs::write(cvs.join("Entries"), entries)?;
     fs::write(cvs.join("Root"), format!("{}\n", root))?;
@@ -189,11 +198,11 @@ pub fn ensure() -> PathBuf {
     let root_path = std::env::temp_dir().join("cvsdesk-sample");
     let _ = fs::create_dir_all(&root_path);
     let root = ":pserver:guest@cvs.example.com:/var/lib/cvs";
-    let _ = write_folder(&root_path, ROOT_FILES, root, "sampleproj");
+    let _ = write_folder(&root_path, ROOT_FILES, &["src"], root, "sampleproj");
 
     let src = root_path.join("src");
     let _ = fs::create_dir_all(&src);
-    let _ = write_folder(&src, SRC_FILES, root, "sampleproj/src");
+    let _ = write_folder(&src, SRC_FILES, &[], root, "sampleproj/src");
 
     // Things the folder can hold that CVS does not know about.
     let _ = fs::write(root_path.join("scratch.tmp"), "never added\n");
@@ -213,10 +222,11 @@ mod tests {
         // tag; files whose mtime still matched would then show as modified.
         let dir = std::env::temp_dir().join(format!("cvsdesk-demo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
         write_folder(
             &dir,
             ROOT_FILES,
+            &["src"],
             ":pserver:guest@example.com:/repo",
             "sample",
         )
@@ -231,6 +241,7 @@ mod tests {
                 .map(|row| row.state)
         };
 
+        assert_eq!(state("src"), Some(State::Folder));
         assert_eq!(state("README"), Some(State::Unchanged));
         assert_eq!(state("build.bat"), Some(State::Unchanged));
         assert_eq!(state("logo.bin"), Some(State::Unchanged));

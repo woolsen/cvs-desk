@@ -396,10 +396,18 @@ impl App {
             server_cache::Cache::load(&server_cache::cache_file(), server_cache::now())
         };
         let (remote_done_tx, remote_done_rx) = channel();
+        // A photograph must not show whatever this machine opened last, and its path must
+        // not name the account that ran it. The documented screenshot command points TEMP
+        // at a fictional folder; the sample working copy is written there instead.
+        #[cfg(debug_assertions)]
+        let screenshot_start = dev.shot.is_some();
+        #[cfg(not(debug_assertions))]
+        let screenshot_start = false;
         // A folder named on the command line wins; without one, reopen the folder the
         // window showed when it last closed; without that, the sample folder as before.
         let (dir, source) = match start {
             Some(dir) => (dir, "argument"),
+            None if screenshot_start => (demo::ensure(), "demo"),
             None => match prefs.last_folder() {
                 Some(dir) => (dir, "last"),
                 None => (demo::ensure(), "demo"),
@@ -513,22 +521,40 @@ impl App {
             app.status = "File History of a saved cvs log reply".into();
         }
         #[cfg(debug_assertions)]
+        if dev.diff {
+            let log: Vec<String> = demo::SAMPLE_LOG.lines().map(|l| l.to_string()).collect();
+            let history = cvsdesk::history::History::parse("main.c", &log);
+            app.dialog = Some(Dialog::Diff(Box::new(HistoryState::demo_diff(
+                app.dir.clone(),
+                app.root.clone(),
+                "main.c".into(),
+                "1.5".into(),
+                history,
+            ))));
+            app.status = "Diff of a saved cvs log reply".into();
+        }
+        #[cfg(debug_assertions)]
         if dev.prefs {
+            // A check photographs fictional repositories, never the saved roots of the
+            // machine that ran it.
+            let mut draft = app.prefs.clone();
+            draft.recent_roots = vec![
+                ":pserver:ann@host:/repo".into(),
+                ":pserver:bob@host:/repo2".into(),
+            ];
             app.dialog = Some(Dialog::Preferences {
                 tab: 0,
-                draft: Box::new(app.prefs.clone()),
+                draft: Box::new(draft),
             });
         }
         #[cfg(debug_assertions)]
         if dev.checkout {
-            let root = app.default_connection();
-            let root = if root.trim().is_empty() {
-                ":pserver:ann@cvs.example.com:/var/lib/cvs".to_string()
-            } else {
-                root
-            };
-            let mut dialog =
-                crate::app::dialogs::checkout::CheckoutDialog::new("", app.prefs.checkout_ro, root);
+            let mut dialog = crate::app::dialogs::checkout::CheckoutDialog::new(
+                "release_1_4",
+                false,
+                ":pserver:ann@host:/repo".to_string(),
+            );
+            dialog.module = "sampleproj".into();
             if let Some(last) = &app.last_checkout {
                 last.restore(&mut dialog);
             }
@@ -536,14 +562,8 @@ impl App {
         }
         #[cfg(debug_assertions)]
         if dev.credentials {
-            let root = app.default_connection();
-            let root = if root.trim().is_empty() {
-                ":pserver:ann@cvs.example.com:/var/lib/cvs".to_string()
-            } else {
-                root
-            };
             let state = crate::app::dialogs::credentials::CredentialsState::new(
-                root,
+                ":pserver:ann@host:/repo".to_string(),
                 app.dir.clone(),
                 None,
             );

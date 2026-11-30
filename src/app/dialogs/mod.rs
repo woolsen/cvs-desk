@@ -79,8 +79,10 @@ impl App {
         let cvsroot = self.root.clone();
         let history_globals = self.prefs.globals();
         // A check photographs the main window without taking focus, so dialogs opened by
-        // one must not raise themselves over whatever the user is doing.
-        let raise_windows = !self.taking_shot();
+        // one must not raise themselves over whatever the user is doing. The history and
+        // diff windows are drawn inside that main window for the photograph.
+        let photographing = self.taking_shot();
+        let raise_windows = !photographing;
         let busy = self.runner.running;
         let has_cvs = self.has_cvs;
         let base = self.dir.clone();
@@ -113,10 +115,10 @@ impl App {
                 Dialog::Preferences { tab, draft } => preferences::show(ctx, tab, draft),
                 Dialog::CommandLine { text } => command_line::show(ctx, text, &cvsroot),
                 Dialog::History(state) => {
-                    history::show(ctx, state, &history_globals, raise_windows)
+                    history::show(ctx, state, &history_globals, raise_windows, photographing)
                 }
                 Dialog::Diff(state) => {
-                    history::show_diff(ctx, state, &history_globals, raise_windows)
+                    history::show_diff(ctx, state, &history_globals, raise_windows, photographing)
                 }
                 Dialog::About => about::show(ctx),
                 Dialog::Update => match self.update.as_ref() {
