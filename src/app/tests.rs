@@ -15,10 +15,14 @@ use cvsdesk::tags::TagInfo;
 
 use super::actions::{remove_remote_entry, working_record, write_remote_entry};
 use super::dialogs::checkout::{self, CheckoutDialog};
+use super::dialogs::credentials;
 use super::dialogs::tags::TagsState;
 use super::dialogs::Dialog;
 use super::files::{Filters, SortKey};
-use super::{AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, RemoteState, TagWait};
+use super::{
+    AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, RemoteState, RetryAfterLogin,
+    TagWait,
+};
 
 pub(super) fn row(name: &str, is_dir: bool) -> Row {
     Row {
@@ -98,6 +102,8 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         pending_checkout: None,
         login_purpose: None,
         last_command: None,
+        credentials_root: String::new(),
+        credentials_saved: false,
         module_list_waiting: false,
         last_checkout: None,
         pending: Vec::new(),
@@ -1718,6 +1724,19 @@ fn a_failed_checkout_stays_where_it_was() {
 }
 
 #[test]
+fn the_status_bar_key_opens_credentials_for_the_current_root() {
+    let mut app = app_with_rows(Vec::new());
+    app.root = ":pserver:ann@host:/repo".into();
+    app.dir = PathBuf::from("C:\\work");
+    credentials::open_current(&mut app);
+    let Some(Dialog::Credentials(state)) = app.dialog.as_ref() else {
+        panic!("the key must open the Credentials window");
+    };
+    assert_eq!(state.root, ":pserver:ann@host:/repo");
+    assert!(state.retry.is_none());
+}
+
+#[test]
 fn a_failed_checkout_comes_back_with_its_fields() {
     let base = std::env::temp_dir().join(format!("cvsdesk-checkout-reopen-{}", std::process::id()));
     fs::create_dir_all(&base).unwrap();
@@ -1923,6 +1942,100 @@ fn a_stopped_module_list_warns_in_the_open_window() {
         app.loading.is_none(),
         "a stopped module list must not re-read the folder"
     );
+}
+
+#[test]
+fn a_failed_credentials_login_keeps_its_window() {
+    let mut app = app_with_rows(Vec::new());
+    let state = credentials::CredentialsState::new(
+        ":pserver:ann@host:/repo".into(),
+        PathBuf::from("C:\\work"),
+        None,
+    );
+    app.dialog = Some(Dialog::Credentials(Box::new(state)));
+    app.login_purpose = Some(LoginPurpose::Credentials { retry: None });
+    app.runner.running = true;
+
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    tx.send(Msg::Line(
+        "cvs [login aborted]: authorization failed".to_string(),
+    ))
+    .unwrap();
+    tx.send(Msg::Done(1)).unwrap();
+    app.poll();
+
+    let Some(Dialog::Credentials(state)) = app.dialog.as_ref() else {
+        panic!("a failed login must leave the Credentials window open");
+    };
+    assert!(state.warning.contains("Login failed"), "{}", state.warning);
+    assert!(app.login_purpose.is_none());
+    app.stop();
+}
+
+#[test]
+fn a_successful_credentials_login_closes_its_window() {
+    let mut app = app_with_rows(Vec::new());
+    app.dialog = Some(Dialog::Credentials(Box::new(
+        credentials::CredentialsState::new(
+            ":pserver:ann@host:/repo".into(),
+            PathBuf::from("C:\\work"),
+            None,
+        ),
+    )));
+    app.login_purpose = Some(LoginPurpose::Credentials { retry: None });
+    app.credentials_root = ":pserver:ann@host:/repo".into();
+    app.credentials_saved = false;
+
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    tx.send(Msg::Done(0)).unwrap();
+    app.poll();
+
+    assert!(app.dialog.is_none(), "the window must close after a login");
+    assert_eq!(app.status, "Logged in");
+    assert!(
+        app.credentials_root.is_empty(),
+        "the saved password must be read again for the key"
+    );
+
+    app.stop();
+}
+
+#[test]
+fn a_successful_credentials_login_runs_the_command_it_kept() {
+    let mut app = app_with_rows(Vec::new());
+    let mut request = CommandRequest::new(Cmd::Update);
+    request.root = Some(":pserver:ann@host:/repo".into());
+    // No words after the root: the retry path is under test, not cvs itself.
+    request.raw_args = Some(Vec::new());
+    let retry = RetryAfterLogin {
+        dir: std::env::temp_dir().join("cvsdesk-credentials-retry"),
+        request,
+    };
+    app.dir = retry.dir.clone();
+    app.dialog = Some(Dialog::Credentials(Box::new(
+        credentials::CredentialsState::new(
+            ":pserver:ann@host:/repo".into(),
+            retry.dir.clone(),
+            Some(retry.clone()),
+        ),
+    )));
+    app.login_purpose = Some(LoginPurpose::Credentials { retry: Some(retry) });
+
+    let (tx, rx) = channel();
+    app.rx = Some(rx);
+    tx.send(Msg::Done(0)).unwrap();
+    app.poll();
+
+    assert!(
+        app.dialog.is_none(),
+        "a successful login must not leave the window open"
+    );
+    assert_eq!(app.status, "Retrying…");
+    assert!(app.login_purpose.is_none());
+
+    app.stop();
 }
 
 #[test]

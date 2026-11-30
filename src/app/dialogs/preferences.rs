@@ -36,7 +36,7 @@ pub(super) fn show(
                         ui.label(
                             "Every folder carries its own CVSROOT in CVS/Root. Commands \
                              running in a folder need no setting; this list only feeds the \
-                             Checkout, Import and Login windows.",
+                             Checkout and Import windows.",
                         );
                         ui.separator();
                         ui.label("Repositories used before:");

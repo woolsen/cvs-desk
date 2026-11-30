@@ -24,10 +24,14 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Changed
 
-- **File > Checkout…**, **Import…** and **Tools > Login…** take the connection as fields:
-  authentication, host, port, user name, password and repository path. Only `pserver` and
-  `ext` are offered, the two methods the bundled client supports; a raw CVSROOT stays under
+- **File > Checkout…** and **Import…** take the connection as fields: authentication,
+  host, port, user name, password and repository path. Only `pserver` and `ext` are offered,
+  the two methods the bundled client supports; a raw CVSROOT stays under
   **Advanced (CVSROOT)**. The Checkout window no longer shows the recent-root row.
+- The key beside the working copy's root in the status bar opens **Credentials**, where a
+  `pserver` password is typed. A command that stops for a missing password opens the same
+  window and runs again after the login succeeds. A small dot on the key says whether a
+  password is saved.
 - **Edit** opens a file with the program Windows associates with its type, the way Explorer
   does; a file with no association asks which program to use.
 - Getting a file that is only on the server writes one placeholder `CVS/Entries` line and
@@ -43,6 +47,9 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Removed
 
+- **Tools > Login…** and **Logout**. The key in the status bar opens the password prompt for
+  the working copy on screen, and a command that needs a password asks for it. The bundled
+  `cvs.exe` still offers `logout` from a console.
 - The Viewer field and the Programs tab in Preferences. The settings file's `P_Editor` key
   is dropped on the next save; Windows' file associations replace both.
 - The bottom pane's Log and Diff tabs. File History and the diff window keep single-file

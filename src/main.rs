@@ -150,6 +150,9 @@ fn main() -> eframe::Result<()> {
             // Open the Checkout dialog, so a check can photograph it with no server.
             #[cfg(debug_assertions)]
             "--show-checkout" => dev.checkout = true,
+            // Open the Credentials dialog for a made-up pserver working copy.
+            #[cfg(debug_assertions)]
+            "--show-credentials" => dev.credentials = true,
             // Open the Tags window filled from a saved `cvs log -h` reply.
             #[cfg(debug_assertions)]
             "--show-tags" => dev.tags = true,

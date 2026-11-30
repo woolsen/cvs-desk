@@ -17,6 +17,8 @@ pub(crate) struct DevStartup {
     pub(crate) prefs: bool,
     /// Open the Checkout dialog.
     pub(crate) checkout: bool,
+    /// Open the Credentials dialog.
+    pub(crate) credentials: bool,
     /// Show the Tags window on a saved `cvs log -h` reply.
     pub(crate) tags: bool,
     /// Open the About window.

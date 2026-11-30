@@ -1,8 +1,11 @@
 //! The status bar: the counts and the working copy's root.
 
+use egui_remixicon::icons;
+
+use crate::app::dialogs::credentials;
 use crate::app::{App, RemoteState};
 
-use super::state_color;
+use super::{fonts, state_color};
 
 /// The status bar's root label shows the CVSROOT; its tooltip also names the repository
 /// folder inside it, which no other part of the window shows.
@@ -20,7 +23,9 @@ impl App {
         // order current itself; otherwise the first frame after a read shows the old
         // count.
         self.ensure_order();
+        self.refresh_credentials();
         let mut stop_remote = false;
+        let mut open_credentials = false;
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if self.loading.is_some() {
@@ -75,6 +80,28 @@ impl App {
                         let hover = root_hover(&self.root, &self.repository);
                         ui.add(egui::Label::new(egui::RichText::new(&self.root).weak()).truncate())
                             .on_hover_text(hover);
+                        if self.root_is_pserver() {
+                            let key = ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(icons::KEY_LINE)
+                                            .font(fonts::icon_font(15.0)),
+                                    )
+                                    .frame(false)
+                                    .min_size(egui::vec2(22.0, 20.0)),
+                                )
+                                .on_hover_text("Credentials for this working copy");
+                            if !self.credentials_saved {
+                                ui.painter().circle_filled(
+                                    key.rect.right_top() + egui::vec2(-5.0, 5.0),
+                                    2.5,
+                                    egui::Color32::from_rgb(196, 122, 10),
+                                );
+                            }
+                            if key.clicked() {
+                                open_credentials = true;
+                            }
+                        }
                     } else if self.loading.is_none() {
                         ui.label(egui::RichText::new("Not a CVS working copy").weak());
                     }
@@ -83,6 +110,9 @@ impl App {
         });
         if stop_remote {
             self.stop_remote_listing();
+        }
+        if open_credentials {
+            credentials::open_current(self);
         }
     }
 }

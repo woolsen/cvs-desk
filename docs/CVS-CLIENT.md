@@ -122,6 +122,7 @@ cargo test --test real_folder -- --ignored          # a real working copy, read-
 - Interactive questions go through the sink. The command-line sink reads the terminal; the
   window's sink answers "no" and reports that it has no password, so neither one can block
   the window on stdin.
-- The Login dialog hands the password to `login` through the request, never through the
-  arguments. The standalone program still reads `cvs login`'s password from its input.
+- The Checkout and Credentials windows hand the password to `login` through the request,
+  never through the arguments. The standalone program still reads `cvs login`'s password
+  from its input.
 - In-process output is already text, so Chinese names need no pipe decoding.

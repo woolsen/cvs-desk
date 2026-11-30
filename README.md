@@ -38,15 +38,15 @@ to change before 1.0.
 A repository that already exists on the server needs no setup there: a checkout writes a
 working copy into the folder you choose.
 
-1. **Tools > Login…** once for a `:pserver:` account if you want to save the password in
-   `.cvspass`; **File > Checkout…** can also take the password for one checkout.
-2. **File > Checkout…**. Fill in **Authentication**, **Host**, **Port** (pserver only),
-   **User name**, **Password** (pserver only; leave it empty to use a saved password), and
-   **Repository path**. Then the module, and a tag or branch if you want one. **Folder**
-   names the working-copy folder: leave it empty to use the module's name under the folder
-   the window shows, or type an absolute or relative path. The window opens the folder when
-   the checkout finishes. An existing CVSROOT can still be pasted under
-   **Advanced (CVSROOT)**.
+1. **File > Checkout…**. Fill in **Authentication**, **Host**, **Port** (pserver only),
+   **User name**, **Password** (pserver only), and **Repository path**. Then the module, and
+   a tag or branch if you want one. **Folder** names the working-copy folder: leave it empty
+   to use the module's name under the folder the window shows, or type an absolute or
+   relative path. The window opens the folder when the checkout finishes. An existing
+   CVSROOT can still be pasted under **Advanced (CVSROOT)**.
+2. For an existing `:pserver:` working copy with no saved password, click the key beside the
+   root in the status bar, or let a command stop for the password. The Credentials window
+   opens; after Login the command runs again. cvs saves the password in `.cvspass`.
 3. **Modify > Update** brings the folder and its subfolders in line with the repository.
    `Update All (This Folder)` updates everything whatever is selected. **Modify > Commit…**
    sends changes back, and **Query > Query Update** previews an update without writing

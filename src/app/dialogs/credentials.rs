@@ -46,6 +46,23 @@ impl CredentialsState {
     }
 }
 
+/// Open the credentials for the working copy on screen.
+pub(crate) fn open_current(app: &mut App) {
+    if app.dialog.is_some() {
+        app.status = "Close the open window first.".into();
+        return;
+    }
+    if !app.root_is_pserver() {
+        return;
+    }
+    let root = cvsdesk::entries::clean_root(&app.root);
+    if root.trim().is_empty() {
+        return;
+    }
+    let state = CredentialsState::new(root, app.dir.clone(), None);
+    app.open_dialog(Dialog::Credentials(Box::new(state)));
+}
+
 /// Open the credentials for a command that stopped for a missing password.
 pub(crate) fn open_retry(app: &mut App, retry: RetryAfterLogin) {
     let root = retry.request.root.clone().unwrap_or_default();
@@ -135,6 +152,11 @@ pub(super) fn show(
                 }
             });
         });
+    if busy {
+        // The login takes a moment; closing the window now would leave its result with
+        // nowhere to report. The Close button is disabled too.
+        open = true;
+    }
     if !open {
         action = Some(DialogAction::Close);
     }

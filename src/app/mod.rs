@@ -254,6 +254,10 @@ pub(crate) struct App {
     login_purpose: Option<LoginPurpose>,
     /// A foreground command kept for a retry when it stops for a missing password.
     last_command: Option<RetryAfterLogin>,
+    /// The root whose `.cvspass` state the status bar key shows.
+    credentials_root: String,
+    /// Whether `credentials_root` has a saved password.
+    credentials_saved: bool,
     /// A `checkout -c` reply is expected in the Console.
     module_list_waiting: bool,
     /// The fields of the last successful checkout, offered again for the same root.
@@ -463,6 +467,8 @@ impl App {
             pending_checkout: None,
             login_purpose: None,
             last_command: None,
+            credentials_root: String::new(),
+            credentials_saved: false,
             module_list_waiting: false,
             last_checkout: None,
             pending: Vec::new(),
@@ -527,6 +533,21 @@ impl App {
                 last.restore(&mut dialog);
             }
             app.dialog = Some(Dialog::Checkout(Box::new(dialog)));
+        }
+        #[cfg(debug_assertions)]
+        if dev.credentials {
+            let root = app.default_connection();
+            let root = if root.trim().is_empty() {
+                ":pserver:ann@cvs.example.com:/var/lib/cvs".to_string()
+            } else {
+                root
+            };
+            let state = crate::app::dialogs::credentials::CredentialsState::new(
+                root,
+                app.dir.clone(),
+                None,
+            );
+            app.dialog = Some(Dialog::Credentials(Box::new(state)));
         }
         #[cfg(debug_assertions)]
         if dev.tags {

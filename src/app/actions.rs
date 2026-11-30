@@ -115,8 +115,8 @@ impl App {
         req.root.clone().unwrap_or_else(|| self.root.clone())
     }
 
-    /// The root Checkout, Import and Login open with: the working copy's root when there
-    /// is one, otherwise the root used last, otherwise the old single-root setting.
+    /// The root Checkout and Import open with: the working copy's root when there is one,
+    /// otherwise the root used last, otherwise the old single-root setting.
     pub(super) fn default_connection(&self) -> String {
         if !self.root.trim().is_empty() {
             return self.root.clone();
@@ -125,6 +125,27 @@ impl App {
             return root.clone();
         }
         self.prefs.cvsroot.trim().to_string()
+    }
+
+    /// Whether the open folder is a pserver working copy, so credentials apply to it.
+    pub(super) fn root_is_pserver(&self) -> bool {
+        !self.root.trim().is_empty()
+            && cvsdesk::entries::parse_cvsroot(&self.root).0 == cvsdesk::entries::ConnKind::Pserver
+    }
+
+    /// Re-read whether the open folder's root has a saved password, once per root change.
+    pub(super) fn refresh_credentials(&mut self) {
+        let root = cvsdesk::entries::clean_root(&self.root);
+        if root == self.credentials_root {
+            return;
+        }
+        self.credentials_root = root.clone();
+        self.credentials_saved = if root.trim().is_empty() || !self.root_is_pserver() {
+            false
+        } else {
+            cvsdesk::cvs_client::passfile::scrambled_for(&root).is_some()
+                || cvsdesk::cvs_client::registry::scrambled_for(&root).is_some()
+        };
     }
 
     pub(super) fn open_commit_dialog(&mut self, text: String) {
@@ -639,6 +660,7 @@ impl App {
                                     self.status = "Could not start the checkout".into();
                                 }
                             }
+                            self.credentials_root.clear();
                         } else {
                             let message = if stopped {
                                 "Stopped.".to_string()
@@ -678,6 +700,7 @@ impl App {
                                     "Could not start the module list. See the Console.",
                                 );
                             }
+                            self.credentials_root.clear();
                         } else {
                             let message = if stopped {
                                 "Stopped.".to_string()
@@ -720,6 +743,7 @@ impl App {
                                 }
                                 self.status = "Logged in".into();
                             }
+                            self.credentials_root.clear();
                         } else {
                             let message = if stopped {
                                 "Stopped.".to_string()
@@ -1568,6 +1592,17 @@ mod tests {
             command_error(&lines),
             "cvs [login aborted]: authorization failed"
         );
+    }
+
+    #[test]
+    fn only_a_pserver_root_offers_credentials() {
+        let mut app = crate::app::tests::app_with_rows(Vec::new());
+        app.root = ":pserver:ann@host:/repo".into();
+        assert!(app.root_is_pserver());
+        app.root = ":ext:ann@host:/repo".into();
+        assert!(!app.root_is_pserver());
+        app.root.clear();
+        assert!(!app.root_is_pserver());
     }
 
     #[test]

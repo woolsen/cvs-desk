@@ -51,6 +51,7 @@ cargo run -- --screenshot docs/screenshots/main.png
 cargo run -- --screenshot docs/screenshots/graph.png --show-graph
 cargo run -- --screenshot docs/screenshots/preferences.png --show-prefs
 cargo run -- --show-checkout
+cargo run -- --show-credentials
 cargo run -- --show-tags
 cargo run -- --show-update
 cargo run -- --show-about
