@@ -203,11 +203,11 @@ impl App {
                             ui.close();
                         }
                         if ui.button("Remove").clicked() {
-                            self.cvs_command(Cmd::Remove);
+                            self.request_remove();
                             ui.close();
                         }
                         if ui.button("Move To Trash").clicked() {
-                            self.move_to_trash();
+                            self.request_move_to_trash();
                             ui.close();
                         }
                         ui.separator();
@@ -220,7 +220,7 @@ impl App {
                             ui.close();
                         }
                         if ui.button("Unedit").clicked() {
-                            self.cvs_command(Cmd::Unedit);
+                            self.request_unedit();
                             ui.close();
                         }
                         ui.separator();

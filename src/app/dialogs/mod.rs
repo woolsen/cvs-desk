@@ -8,6 +8,7 @@ mod about;
 pub(crate) mod checkout;
 mod command_line;
 mod commit;
+pub(super) mod confirm;
 mod connection;
 pub(crate) use connection::ConnectionForm;
 pub(crate) mod credentials;
@@ -46,9 +47,11 @@ pub(super) enum Dialog {
     About,
     /// The Software Update window. Its run lives in `App::update`.
     Update,
+    /// A destructive action waiting for the reader to confirm it.
+    Confirm(Box<confirm::ConfirmState>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum DialogAction {
     Close,
     Checkout,
@@ -63,6 +66,7 @@ pub(super) enum DialogAction {
     SavePrefs,
     RunLine,
     HistoryRefresh,
+    ConfirmRun,
     UpdateDownload,
     UpdateCancel,
     UpdateRetry,
@@ -119,6 +123,7 @@ impl App {
                     Some(job) => update::show(ctx, job),
                     None => Some(DialogAction::Close),
                 },
+                Dialog::Confirm(state) => confirm::show(ctx, state),
             }
         };
         if let Some(a) = action {
@@ -209,6 +214,7 @@ impl App {
             }
             DialogAction::Import => import::apply(self, d),
             DialogAction::Commit => commit::apply(self, d),
+            DialogAction::ConfirmRun => confirm::apply(self, d),
             DialogAction::CredentialsLogin => credentials::apply(self, d),
             DialogAction::SavePrefs => preferences::apply(self, d),
             DialogAction::RunLine => command_line::apply(self, d),

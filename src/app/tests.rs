@@ -356,7 +356,7 @@ fn move_to_trash_deletes_a_folder_and_drops_its_record_without_reloading() {
     app.history = super::nav::History::new(root.clone());
     app.selected = HashSet::from([0]);
 
-    app.move_to_trash();
+    app.trash_names(vec!["junk".into()]);
 
     assert!(!folder.exists(), "the folder must leave the disk");
     assert!(
@@ -402,7 +402,7 @@ fn move_to_trash_removes_a_missing_folder_record_with_one_line() {
     app.dir = root.clone();
     app.selected = HashSet::from([0]);
 
-    app.move_to_trash();
+    app.trash_names(vec![recorded.to_string()]);
 
     assert_eq!(
         app.runner.lines,
@@ -441,7 +441,7 @@ fn move_to_trash_skips_names_that_are_not_on_disk_without_running_cvs() {
     app.dir = root.clone();
     app.selected = HashSet::from([0]);
 
-    app.move_to_trash();
+    app.trash_names(vec!["gone".into()]);
 
     assert!(
         app.runner
@@ -493,7 +493,7 @@ fn move_to_trash_follows_a_folder_entry_that_records_a_full_path() {
     app.dir = root.clone();
     app.selected = HashSet::from([0]);
 
-    app.move_to_trash();
+    app.trash_names(vec![outside.display().to_string()]);
 
     assert!(
         !outside.exists(),
@@ -526,7 +526,7 @@ fn move_to_trash_leaves_a_versioned_file_row_as_missing_in_place() {
     app.dir = root.clone();
     app.selected = HashSet::from([0]);
 
-    app.move_to_trash();
+    app.trash_names(vec!["hello.txt".into()]);
 
     assert!(!file.exists(), "the file must leave the disk");
     assert_eq!(
@@ -561,7 +561,7 @@ fn deleting_rows_before_a_kept_one_moves_the_selection_with_them() {
     app.dir = root.clone();
     app.selected = HashSet::from([0, 1]);
 
-    app.move_to_trash();
+    app.trash_names(vec!["hello.txt".into(), "junk".into()]);
 
     assert_eq!(app.rows.len(), 1);
     assert_eq!(app.rows[0].name, "hello.txt");
@@ -2326,4 +2326,113 @@ fn changing_folders_closes_the_tags_window() {
 
     assert!(app.dialog.is_none(), "the window belongs to the old folder");
     assert!(app.tag_waiting.is_none());
+}
+
+// -- destructive actions ask first ----------------------------------------
+
+#[test]
+fn remove_asks_before_it_starts_a_command() {
+    let mut app = app_with_rows(vec![row("alpha.txt", false), row("beta.txt", false)]);
+    app.selected = HashSet::from([0, 1]);
+
+    app.request_remove();
+
+    let Some(Dialog::Confirm(state)) = &app.dialog else {
+        panic!("Remove must open a confirmation, not run at once");
+    };
+    assert_eq!(state.kind, super::dialogs::confirm::ConfirmKind::Remove);
+    assert_eq!(state.names, ["alpha.txt", "beta.txt"]);
+    assert!(!app.runner.running);
+    assert!(
+        app.rx.is_none(),
+        "no cvs command may start before the user confirms"
+    );
+}
+
+#[test]
+fn unedit_asks_before_it_starts_a_command() {
+    let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+    app.selected = HashSet::from([0]);
+
+    app.request_unedit();
+
+    let Some(Dialog::Confirm(state)) = &app.dialog else {
+        panic!("Unedit must open a confirmation, not run at once");
+    };
+    assert_eq!(state.kind, super::dialogs::confirm::ConfirmKind::Unedit);
+    assert_eq!(state.names, ["alpha.txt"]);
+    assert!(
+        app.rx.is_none(),
+        "no cvs command may start before the user confirms"
+    );
+}
+
+#[test]
+fn trash_asks_before_it_deletes_a_file() {
+    let root = std::env::temp_dir().join(format!("cvsdesk-confirm-trash-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("gone.txt"), b"x").unwrap();
+
+    let mut app = app_with_rows(vec![row("gone.txt", false)]);
+    app.dir = root.clone();
+    app.selected = HashSet::from([0]);
+
+    app.request_move_to_trash();
+
+    assert!(
+        root.join("gone.txt").exists(),
+        "nothing may be deleted before the user confirms"
+    );
+    let Some(Dialog::Confirm(state)) = &app.dialog else {
+        panic!("Move To Trash must open a confirmation, not run at once");
+    };
+    assert_eq!(state.kind, super::dialogs::confirm::ConfirmKind::Trash);
+    assert_eq!(state.names, ["gone.txt"]);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn trash_without_a_selection_asks_for_one_instead_of_confirming() {
+    let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+
+    app.request_move_to_trash();
+
+    assert!(app.dialog.is_none());
+    assert!(
+        app.runner
+            .lines
+            .iter()
+            .any(|line| line.contains("Select the files to move to the trash")),
+        "{:?}",
+        app.runner.lines
+    );
+}
+
+#[test]
+fn a_confirmed_trash_uses_the_names_captured_when_the_window_opened() {
+    let root =
+        std::env::temp_dir().join(format!("cvsdesk-confirm-captured-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("gone.txt"), b"x").unwrap();
+    fs::write(root.join("kept.txt"), b"x").unwrap();
+
+    let mut app = app_with_rows(vec![row("gone.txt", false), row("kept.txt", false)]);
+    app.dir = root.clone();
+    app.selected = HashSet::from([0]);
+    app.request_move_to_trash();
+
+    // The list may be read again while the window is open; the action must still apply
+    // to the rows it named.
+    app.selected = HashSet::from([0, 1]);
+    let dialog = app.dialog.take().expect("the confirmation is open");
+    super::dialogs::confirm::apply(&mut app, dialog);
+
+    assert!(!root.join("gone.txt").exists(), "the named file goes");
+    assert!(
+        root.join("kept.txt").exists(),
+        "a later selection is not used"
+    );
+
+    fs::remove_dir_all(&root).ok();
 }

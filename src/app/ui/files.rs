@@ -891,7 +891,7 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
             if !self.selected.is_empty() {
-                self.move_to_trash();
+                self.request_move_to_trash();
             }
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
             self.go_back();
@@ -1304,7 +1304,7 @@ impl App {
                 let name = row.name.clone();
                 self.reveal_in_explorer(&name);
             }
-            FileMenuAction::MoveToTrash => self.move_to_trash(),
+            FileMenuAction::MoveToTrash => self.request_move_to_trash(),
         }
     }
 }
@@ -1455,6 +1455,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    use crate::app::dialogs::Dialog;
     use crate::app::tests::{app_with_rows, row};
     use crate::app::ui::test_run;
     use cvsdesk::entries::Row;
@@ -1612,7 +1613,7 @@ mod tests {
         press(egui::Modifiers::NONE, egui::Key::Delete)
     }
 
-    /// A real folder holding one file, so `move_to_trash` has something to hand to the
+    /// A real folder holding one file, so `trash_names` has something to hand to the
     /// shell. `tag` keeps parallel tests off each other in the temp folder.
     fn folder_with_file(name: &str, tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("cvsdesk-{tag}-{}", std::process::id()));
@@ -1634,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn the_delete_key_moves_the_selected_rows_to_the_trash() {
+    fn the_delete_key_asks_before_moving_rows_to_the_trash() {
         let root = folder_with_file("a.txt", "delete-key");
         let ctx = list_ctx();
         let mut app = app_in_folder(&root, "a.txt", true);
@@ -1642,13 +1643,13 @@ mod tests {
         let _ = run_list(&ctx, &mut app, vec![delete_event()]);
 
         assert!(
-            !root.join("a.txt").exists(),
-            "Delete must hand the row to the trash"
+            root.join("a.txt").exists(),
+            "nothing may leave the disk before the user confirms"
         );
-        assert!(
-            app.rows.is_empty(),
-            "an untracked file leaves the list once it is in the trash"
-        );
+        let Some(Dialog::Confirm(state)) = &app.dialog else {
+            panic!("Delete must ask before it moves the row to the trash");
+        };
+        assert_eq!(state.names, ["a.txt"]);
         std::fs::remove_dir_all(&root).ok();
     }
 

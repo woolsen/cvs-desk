@@ -12,6 +12,7 @@ use cvsdesk::entries::{Origin, State};
 use cvsdesk::history::History;
 
 use crate::app::dialogs::checkout;
+use crate::app::dialogs::confirm::{ConfirmKind, ConfirmState};
 use crate::app::dialogs::credentials;
 use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
@@ -183,7 +184,7 @@ impl App {
 
     /// The same command with an explicit file list. The file menu's wait-for-fetch path
     /// names its file directly, because the row list is read again while the fetch runs.
-    fn cvs_command_names(&mut self, cmd: Cmd, files: Vec<String>) {
+    pub(super) fn cvs_command_names(&mut self, cmd: Cmd, files: Vec<String>) {
         let mut req = CommandRequest::new(cmd.clone());
         req.files = files;
         if cmd == Cmd::QueryUpdate {
@@ -199,6 +200,60 @@ impl App {
             _ => OutputKind::Console,
         };
         self.start(req, kind);
+    }
+
+    pub(super) fn request_remove(&mut self) {
+        self.request_command_confirmation(Cmd::Remove);
+    }
+
+    pub(super) fn request_unedit(&mut self) {
+        self.request_command_confirmation(Cmd::Unedit);
+    }
+
+    /// Ask before a cvs command deletes files or throws away local changes. The names are
+    /// captured now, so a folder read that finishes while the window is open cannot make
+    /// the command act on a different selection.
+    fn request_command_confirmation(&mut self, cmd: Cmd) {
+        if self.selection_is_all_remote() {
+            self.status = "The selected rows are on the server; check them out first".into();
+            return;
+        }
+        let files = self.selected_local_names();
+        if !self.selected.is_empty() && files.is_empty() {
+            self.status =
+                "The selected rows are hidden by the current filter; clear it or select visible rows"
+                    .into();
+            return;
+        }
+        if files.is_empty() {
+            // Nothing to confirm: let cvs report the empty request as it always has.
+            self.cvs_command_names(cmd, files);
+            return;
+        }
+        let kind = match cmd {
+            Cmd::Remove => ConfirmKind::Remove,
+            Cmd::Unedit => ConfirmKind::Unedit,
+            _ => return,
+        };
+        self.open_dialog(Dialog::Confirm(Box::new(ConfirmState::new(kind, files))));
+    }
+
+    pub(super) fn request_move_to_trash(&mut self) {
+        if self.selection_is_all_remote() {
+            self.status = "The selected rows are on the server; nothing local to delete".into();
+            return;
+        }
+        let names = self.selected_local_names();
+        if names.is_empty() {
+            self.runner
+                .lines
+                .push("Select the files to move to the trash first.".into());
+            return;
+        }
+        self.open_dialog(Dialog::Confirm(Box::new(ConfirmState::new(
+            ConfirmKind::Trash,
+            names,
+        ))));
     }
 
     /// Update this folder and everything below it, whatever is selected. cvs updates
@@ -1294,22 +1349,9 @@ impl App {
         }
     }
 
-    /// Move the selected entries to the trash. The folder itself is a local delete; a
-    /// folder row is a `D/` record in CVS/Entries, and cvs has no command that takes one
-    /// out, so the record goes with it.
-    pub(super) fn move_to_trash(&mut self) {
-        if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; nothing local to delete".into();
-            return;
-        }
-        let names = self.selected_local_names();
-        if names.is_empty() {
-            self.runner
-                .lines
-                .push("Select the files to move to the trash first.".into());
-            return;
-        }
-
+    /// Move exactly `names` to the trash. The confirmation window calls this with the
+    /// names it showed, so a newer selection cannot change what is deleted.
+    pub(super) fn trash_names(&mut self, names: Vec<String>) {
         let mut index = Entries::read(&self.dir).ok();
         let mut drop_records: Vec<String> = Vec::new();
         let mut records_to_report: Vec<String> = Vec::new();
