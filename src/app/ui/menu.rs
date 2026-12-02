@@ -101,7 +101,9 @@ impl App {
                     }
                     if ui
                         .add_enabled(in_project, egui::Button::new("Refresh server list"))
-                        .on_hover_text("Read this folder's repository names again with rlog -R -l")
+                        .on_hover_text(
+                            "Read this folder's names again; the child folder names are walked with rlog -R",
+                        )
                         .clicked()
                     {
                         self.refresh_remote_listing();

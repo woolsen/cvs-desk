@@ -87,6 +87,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         remote_pending: Vec::new(),
         remote_last_merge: Instant::now(),
         remote_found: 0,
+        remote_folders_after: false,
         remote_cache: super::remote::Cache::default(),
         remote_done_tx,
         remote_done_rx,

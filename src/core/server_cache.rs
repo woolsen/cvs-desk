@@ -301,6 +301,125 @@ impl Cache {
         true
     }
 
+    /// Keep the folders a subtree read found. The files and their details stay as the
+    /// last files-only read left them: a names-only `rlog -R` walk knows every folder but
+    /// reports no revision, so it must not erase what a detailed read already found.
+    /// Returns the entry now stored, or `None` when a newer scan already verified the
+    /// folders or the budget is exceeded.
+    pub fn put_dirs(
+        &mut self,
+        key: String,
+        dirs: Vec<String>,
+        checked: u64,
+        seq: u64,
+        protect: Option<&str>,
+    ) -> Option<Arc<Entry>> {
+        let old = self.entries.get(&key).cloned();
+        if old.as_ref().is_some_and(|entry| entry.dirs_seq > seq) {
+            return None;
+        }
+        let listing = match old.as_ref() {
+            Some(old) => Listing {
+                dirs,
+                files: old.listing.files.clone(),
+                details: old.listing.details.clone(),
+                detailed: old.listing.detailed,
+            },
+            None => Listing {
+                dirs,
+                ..Default::default()
+            },
+        };
+        if Self::count(&listing) > self.max_names {
+            return None;
+        }
+        // A folder read does not reread the files: keep the time they were read, so a
+        // stale file list still gets its own files-only read on the next visit.
+        let checked = old.as_ref().map_or(checked, |entry| entry.checked);
+        self.store(
+            key.clone(),
+            Entry {
+                listing,
+                complete: true,
+                files_complete: old.as_ref().is_some_and(|entry| entry.files_complete),
+                dirs_seq: seq,
+                checked,
+                seq: old.as_ref().map_or(seq, |entry| entry.seq.max(seq)),
+            },
+            protect,
+        );
+        self.entries.get(&key).cloned()
+    }
+
+    /// Keep the folders a stopped subtree read found so far. The files stay exactly as the
+    /// last files-only read left them: a names-only walk that was cut short must not mark a
+    /// finished file list partial, or the next visit would hide it for the Stop window.
+    pub fn put_dirs_partial(
+        &mut self,
+        key: String,
+        dirs: Vec<String>,
+        checked: u64,
+        seq: u64,
+        protect: Option<&str>,
+    ) -> Option<Arc<Entry>> {
+        let old = self.entries.get(&key).cloned();
+        if old.as_ref().is_some_and(|entry| entry.dirs_seq > seq) {
+            return None;
+        }
+        let (listing, checked, complete, files_complete, dirs_seq, seq) = match old {
+            Some(old) => {
+                let mut merged = old.listing.dirs.clone();
+                let mut seen: HashSet<String> =
+                    merged.iter().map(|name| name.to_lowercase()).collect();
+                for dir in dirs {
+                    if seen.insert(dir.to_lowercase()) {
+                        merged.push(dir);
+                    }
+                }
+                (
+                    Listing {
+                        dirs: merged,
+                        files: old.listing.files.clone(),
+                        details: old.listing.details.clone(),
+                        detailed: old.listing.detailed,
+                    },
+                    old.checked,
+                    old.complete,
+                    old.files_complete,
+                    old.dirs_seq,
+                    old.seq.max(seq),
+                )
+            }
+            None => (
+                Listing {
+                    dirs,
+                    ..Default::default()
+                },
+                checked,
+                false,
+                false,
+                0,
+                seq,
+            ),
+        };
+        if Self::count(&listing) > self.max_names {
+            return None;
+        }
+        self.store(
+            key.clone(),
+            Entry {
+                listing,
+                complete,
+                files_complete,
+                dirs_seq,
+                checked,
+                seq,
+            },
+            protect,
+        );
+        self.entries.get(&key).cloned()
+    }
+
     /// Keep the files of a folder read that did not look below it. The folders already
     /// known stay, and a folder whose folders were read before stays complete. Returns the
     /// entry now stored, or `None` when a newer scan already answered or the budget is
@@ -1204,6 +1323,101 @@ mod tests {
         assert!(!entry.complete);
         assert_eq!(entry.listing.files, vec!["new.txt"]);
         assert_eq!(entry.listing.dirs, vec!["sub"]);
+    }
+
+    #[test]
+    fn a_folder_read_keeps_the_files_and_details_a_file_read_found() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        let mut files = listing(&["a.txt"], &[]);
+        files.detailed = true;
+        files.details = vec![FileDetail {
+            name: "a.txt".to_string(),
+            revision: "1.2".to_string(),
+            timestamp: "2026-11-22 10:04:11".to_string(),
+            options: "-kb".to_string(),
+        }];
+        cache.put_files(k.clone(), files, NOW, 1).unwrap();
+
+        let entry = cache
+            .put_dirs(k.clone(), vec!["sub".to_string()], NOW + 1, 2, None)
+            .expect("the folders were stored");
+
+        assert!(entry.complete, "the subtree read verified the folders");
+        assert!(entry.files_complete, "the files were already read");
+        assert!(entry.listing.detailed, "the details must not be erased");
+        assert_eq!(entry.listing.files, vec!["a.txt"]);
+        assert_eq!(entry.listing.dirs, vec!["sub"]);
+        assert_eq!(entry.listing.details.len(), 1);
+    }
+
+    #[test]
+    fn a_folder_read_alone_leaves_the_files_to_read() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+
+        let entry = cache
+            .put_dirs(k.clone(), vec!["sub".to_string()], NOW, 1, None)
+            .expect("the folders were stored");
+
+        assert!(entry.complete);
+        assert!(
+            !entry.files_complete,
+            "a names-only walk did not read the folder's files"
+        );
+        assert!(entry.listing.files.is_empty());
+        assert_eq!(entry.listing.dirs, vec!["sub"]);
+    }
+
+    #[test]
+    fn a_stopped_folder_read_keeps_the_file_list_complete() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        let mut files = listing(&["a.txt"], &[]);
+        files.detailed = true;
+        cache.put_files(k.clone(), files, NOW, 1).unwrap();
+
+        let entry = cache
+            .put_dirs_partial(k.clone(), vec!["found".to_string()], NOW + 1, 2, None)
+            .expect("the folders found so far were stored");
+
+        assert!(
+            entry.files_complete,
+            "a cut-short folder walk must not mark the files partial"
+        );
+        assert!(entry.listing.detailed, "the file details stay");
+        assert!(!entry.complete, "the folder list was not verified");
+        assert_eq!(entry.listing.dirs, vec!["found"]);
+        assert_eq!(entry.checked, NOW, "the files were read at NOW");
+    }
+
+    #[test]
+    fn a_stopped_folder_read_keeps_a_verified_folder_list_complete() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        cache.put_complete(k.clone(), listing(&["a.txt"], &["known"]), NOW, 1, None);
+
+        let entry = cache
+            .put_dirs_partial(k.clone(), vec!["found".to_string()], NOW + 1, 2, None)
+            .expect("the folders found so far were stored");
+
+        assert!(entry.complete, "the earlier verified list stays verified");
+        assert_eq!(entry.listing.dirs, vec!["known", "found"]);
+    }
+
+    #[test]
+    fn an_older_folder_read_does_not_replace_a_newer_verification() {
+        let mut cache = Cache::default();
+        let k = key("root", "repo");
+        cache.put_dirs(k.clone(), vec!["new".to_string()], NOW, 5, None);
+
+        assert!(cache
+            .put_dirs(k.clone(), vec!["old".to_string()], NOW + 1, 4, None)
+            .is_none());
+
+        let entry = cache.get(&k).expect("the newer entry stays");
+        assert_eq!(entry.listing.dirs, vec!["new"]);
+        assert_eq!(entry.dirs_seq, 5);
     }
 
     #[test]

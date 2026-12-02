@@ -54,9 +54,11 @@ impl Listing {
 
 /// Everything one `rlog` read told us about a folder and the folders below it.
 ///
-/// The app reads one folder at a time (`-l`), so `folders` is normally empty. A reply
-/// without `-l` walks the whole subtree and prints a `Logging` line for every folder; the
-/// parser still splits such a reply into the requested folder and its children.
+/// A visit reads one folder's files (`-l`), so `folders` is normally empty and `listing`
+/// carries the revision details. A folder-discovery read leaves `-l` out: it walks the
+/// whole subtree and prints a `Logging` line for every folder, and the parser splits the
+/// reply into the requested folder and its children. That read asks for names only, so
+/// the listings it produces have no [`FileDetail`]s.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     /// The requested folder itself.

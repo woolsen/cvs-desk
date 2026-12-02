@@ -44,7 +44,7 @@ impl App {
                         egui::RichText::new(self.remote_status_label()).weak(),
                     )
                     .on_hover_text(
-                        "Repository names are read with rlog -R -l and kept for reuse; Refresh server list reads the whole subtree.",
+                        "Repository names are read with rlog -R -l and kept for reuse; a folder whose child names are not known yet is walked once with rlog -R, and Refresh server list walks it again.",
                     );
                     if self.remote_state == RemoteState::Loading
                         && ui

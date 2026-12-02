@@ -65,6 +65,10 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Fixed
 
+- Folders that exist only on the server are listed again. A visit still reads the open
+  folder's files, then a names-only subtree walk finds the child folders when the saved
+  list has never been verified; **Refresh server list** runs that walk as well. Previously
+  a shallow working copy showed the server's files but none of its folders.
 - An `:ext:` root that names a user now passes `-l user` to `CVS_RSH`; previously the
   shell used its own default account.
 - The side-by-side diff no longer draws a note after a file without a final newline.

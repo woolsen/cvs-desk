@@ -219,6 +219,9 @@ pub(crate) struct App {
     remote_last_merge: Instant,
     /// Direct repository names found so far, for the progress label.
     remote_found: usize,
+    /// Set by Refresh server list: after the files are read, walk the subtree once to find
+    /// folders that are new on the server.
+    remote_folders_after: bool,
     /// The last complete or partial listing for each folder, kept for this run and the
     /// next ones. A `Cache` loaded from disk starts with the last week's names.
     remote_cache: remote::Cache,
@@ -463,6 +466,7 @@ impl App {
             remote_pending: Vec::new(),
             remote_last_merge: Instant::now(),
             remote_found: 0,
+            remote_folders_after: false,
             remote_cache,
             remote_done_tx,
             remote_done_rx,
