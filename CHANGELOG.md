@@ -6,6 +6,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-02
+
 ### Added
 
 - A Windows installer (`cvsdesk-*-windows-x64-setup.exe`) built with Inno Setup. It installs
@@ -13,6 +15,8 @@ All notable changes to CVS Desk are recorded here. The format follows
   administrator approval. The setup offers to add the install folder to the user `PATH`, so a
   new terminal can run `cvs`. A shared machine installs it per account, or uses the portable
   zip.
+- **Remove**, **Move to Trash** and **Unedit** ask before they run, name the files they will
+  affect, and warn that Unedit discards local edits.
 
 ### Changed
 
@@ -23,6 +27,13 @@ All notable changes to CVS Desk are recorded here. The format follows
   in-place two-program update for a portable copy.
 - `cvsdesk.exe` is now a GUI-subsystem program, so starting it from the Start menu or
   Explorer no longer flashes a console window. `cvs.exe` remains a console program.
+
+### Fixed
+
+- Folders that exist only on the server are listed again. A visit still reads the open
+  folder's files, then a names-only subtree walk finds the child folders when the saved
+  list has never been verified; **Refresh server list** runs that walk as well. Previously
+  a shallow working copy showed the server's files but none of its folders.
 
 ## [0.1.2] - 2026-11-30
 
@@ -65,10 +76,6 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Fixed
 
-- Folders that exist only on the server are listed again. A visit still reads the open
-  folder's files, then a names-only subtree walk finds the child folders when the saved
-  list has never been verified; **Refresh server list** runs that walk as well. Previously
-  a shallow working copy showed the server's files but none of its folders.
 - An `:ext:` root that names a user now passes `-l user` to `CVS_RSH`; previously the
   shell used its own default account.
 - The side-by-side diff no longer draws a note after a file without a final newline.
@@ -140,7 +147,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 - GBK and UTF-8 control-file decoding, so Chinese file names work.
 - A generated sample working copy for use without a server.
 
-[Unreleased]: https://github.com/woolsen/cvs-desk/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/woolsen/cvs-desk/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.3
 [0.1.2]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.2
 [0.1.1]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.0
