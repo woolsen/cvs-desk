@@ -225,7 +225,12 @@ impl App {
                 if self.runner.running && self.running_kind == Some(self.output) {
                     self.pending.join("\n")
                 } else if let Some(lines) = self.pane_output.get(&self.output) {
-                    lines.join("\n")
+                    let text = lines.join("\n");
+                    if text.is_empty() && self.output == OutputKind::Status {
+                        "No files to report status for.".to_string()
+                    } else {
+                        text
+                    }
                 } else {
                     match self.output {
                         OutputKind::Editors => {
@@ -572,6 +577,19 @@ mod tests {
             "the Annotate pane showed the Status reply: {:?}",
             app.output_text()
         );
+    }
+
+    #[test]
+    fn an_empty_status_reply_says_there_are_no_files_to_report() {
+        let mut app = app_with_rows(Vec::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rx = Some(rx);
+        app.running_kind = Some(crate::app::OutputKind::Status);
+        app.output = crate::app::OutputKind::Status;
+        tx.send(cvsdesk::cvs::Msg::Done(0)).unwrap();
+        app.poll();
+
+        assert_eq!(app.output_text(), "No files to report status for.");
     }
 
     #[test]
