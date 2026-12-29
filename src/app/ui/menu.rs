@@ -388,7 +388,7 @@ impl App {
                         .clicked()
                     {
                         ui.ctx().copy_text(cvsdesk::diag::diagnostics_tail(120));
-                        self.set_status(Notice::tr(
+                        self.notify_success(Notice::tr(
                             "Diagnostics copied to the clipboard",
                             "诊断信息已复制到剪贴板",
                         ));

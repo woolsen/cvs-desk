@@ -157,15 +157,15 @@ impl App {
 
     pub(super) fn open_commit_dialog(&mut self, text: String) {
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
-            self.set_status(selected_hidden());
+            self.notify_warning(selected_hidden());
             return;
         }
         if self.selected.is_empty() && self.has_active_filter() {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Select files, or clear the filter to commit this folder",
                 "请选择文件，或清除筛选以提交此文件夹",
             ));
@@ -176,11 +176,11 @@ impl App {
 
     pub(super) fn cvs_command(&mut self, cmd: Cmd) {
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
-            self.set_status(selected_hidden());
+            self.notify_warning(selected_hidden());
             return;
         }
         let files = self.selected_local_names();
@@ -221,12 +221,12 @@ impl App {
     fn request_command_confirmation(&mut self, cmd: Cmd) {
         let lang = self.lang;
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         let files = self.selected_local_names();
         if !self.selected.is_empty() && files.is_empty() {
-            self.set_status(selected_hidden());
+            self.notify_warning(selected_hidden());
             return;
         }
         if files.is_empty() {
@@ -280,7 +280,7 @@ impl App {
     pub(super) fn request_move_to_trash(&mut self) {
         let lang = self.lang;
         if self.selection_is_all_remote() {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "The selected rows are on the server; nothing local to delete",
                 "所选行位于服务器上；本地没有可删除的内容",
             ));
@@ -349,7 +349,7 @@ impl App {
         open_diff: bool,
     ) {
         if root.trim().is_empty() {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "This folder is not a CVS working copy",
                 "此文件夹不是 CVS 工作副本",
             ));
@@ -387,7 +387,7 @@ impl App {
                 state.set_loading(true);
             }
         }
-        self.set_status(if open_diff {
+        self.notify_busy(if open_diff {
             Notice::new({
                 let file = file.clone();
                 move |lang| {
@@ -426,7 +426,7 @@ impl App {
     /// The Query > File History entry: it needs exactly one selected file.
     pub(super) fn history_selected(&mut self) {
         if self.selected.len() != 1 {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Select one file to see its history",
                 "请选择一个文件以查看其历史记录",
             ));
@@ -439,14 +439,14 @@ impl App {
             return;
         };
         if row.is_dir {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "File History needs a file, not a folder",
                 "文件历史需要选择文件，而不是文件夹",
             ));
             return;
         }
         if row.origin == cvsdesk::entries::Origin::Remote {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "The selected file is on the server; check it out first",
                 "所选文件位于服务器上；请先检出",
             ));
@@ -468,11 +468,11 @@ impl App {
     /// list stays closed, so the user lands on the comparison at once.
     pub(super) fn diff_selected_file(&mut self) {
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         if self.selected.len() != 1 {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Diff compares one file at a time",
                 "差异比较一次只能处理一个文件",
             ));
@@ -485,14 +485,14 @@ impl App {
             return;
         };
         if row.is_dir {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Diff needs a file, not a folder",
                 "差异比较需要选择文件，而不是文件夹",
             ));
             return;
         }
         if row.origin == cvsdesk::entries::Origin::Remote {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "The selected file is on the server; check it out first",
                 "所选文件位于服务器上；请先检出",
             ));
@@ -503,7 +503,7 @@ impl App {
             .iter()
             .any(|name| name == &row.name)
         {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "The selected row is hidden by the current filter; clear it or select a visible row",
                 "所选行已被当前筛选隐藏；请清除筛选或选择可见的行",
             ));
@@ -566,12 +566,12 @@ impl App {
     /// and replaces the record with the revision and keyword mode the server reports.
     pub(super) fn start_get(&mut self, mut plan: GetThen) {
         if plan.dir != self.dir {
-            self.set_status(folder_changed());
+            self.notify_warning(folder_changed());
             return;
         }
         if plan.dir.join(&plan.file).is_file() {
             let file = plan.file.clone();
-            self.set_status(Notice::new(move |lang| {
+            self.notify_warning(Notice::new(move |lang| {
                 trf!(
                     lang,
                     "“{file}” is already in this folder",
@@ -594,7 +594,7 @@ impl App {
                 );
                 let file = plan.file;
                 let detail = error.to_string();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_error(Notice::new(move |lang| {
                     trf!(
                         lang,
                         "Could not write “{file}” into CVS/Entries: {detail}",
@@ -616,7 +616,7 @@ impl App {
             }
             Ok(None) => false,
             Err(notice) => {
-                self.set_status(notice);
+                self.notify_warning(notice);
                 true
             }
         }
@@ -627,13 +627,13 @@ impl App {
     pub(super) fn start_fetch(&mut self, plan: GetThen) -> bool {
         if plan.dir != self.dir {
             rollback_entry(&plan);
-            self.set_status(folder_changed());
+            self.notify_warning(folder_changed());
             return false;
         }
         let mut req = CommandRequest::new(Cmd::Update);
         req.files = vec![plan.file.clone()];
         let file = plan.file.clone();
-        self.set_status(Notice::new(move |lang| {
+        self.notify_busy(Notice::new(move |lang| {
             trf!(
                 lang,
                 "Getting “{file}” from the server…",
@@ -662,20 +662,20 @@ impl App {
             return;
         };
         if plan.dir != self.dir {
-            self.set_status(folder_changed());
+            self.notify_warning(folder_changed());
             return;
         }
         match plan.act {
             AfterGet::Open => {
                 let file = plan.file.clone();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_info(Notice::new(move |lang| {
                     trf!(lang, "Opening “{file}”", "正在打开“{file}”", file = file)
                 }));
                 self.open_names(&[plan.file]);
             }
             AfterGet::Status => {
                 let file = plan.file.clone();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_busy(Notice::new(move |lang| {
                     trf!(
                         lang,
                         "Reading status of “{file}”",
@@ -687,14 +687,14 @@ impl App {
             }
             AfterGet::Update => {
                 let file = plan.file;
-                self.set_status(Notice::new(move |lang| {
+                self.notify_success(Notice::new(move |lang| {
                     trf!(lang, "Fetched “{file}”", "已获取“{file}”", file = file)
                 }));
             }
             AfterGet::Diff | AfterGet::History => {
                 let file = plan.file;
                 let Some((revision, state)) = working_record(&plan.dir, &file) else {
-                    self.set_status(Notice::new(move |lang| {
+                    self.notify_warning(Notice::new(move |lang| {
                         trf!(
                             lang,
                             "“{file}” is not in the working copy",
@@ -725,26 +725,26 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=tags-open"
             );
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Stop cvs before managing tags",
                 "请先停止 cvs，再管理标签",
             ));
             return;
         }
         if !self.has_cvs {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "This folder is not a CVS working copy",
                 "此文件夹不是 CVS 工作副本",
             ));
             return;
         }
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         let scope = self.selected_local_names();
         if !self.selected.is_empty() && scope.is_empty() {
-            self.set_status(selected_hidden());
+            self.notify_warning(selected_hidden());
             return;
         }
         let label = if scope.is_empty() {
@@ -873,6 +873,7 @@ impl App {
             }
         }
         if finished {
+            self.clear_busy_notice();
             let kind = self.running_kind.take();
             let output = std::mem::take(&mut self.pending);
             // A history or tag read runs for another window, not for the pane: its reply
@@ -919,7 +920,7 @@ impl App {
                                         .to_string(),
                                     );
                                     checkout_failed = true;
-                                    self.set_status(Notice::tr(
+                                    self.notify_error(Notice::tr(
                                         "Could not start the checkout",
                                         "无法启动检出",
                                     ));
@@ -963,14 +964,14 @@ impl App {
                                 checkout::reopen(self, pending, warning);
                             }
                             checkout_failed = true;
-                            self.set_status(if stopped {
-                                Notice::tr("Login stopped", "登录已停止")
+                            if stopped {
+                                self.notify_info(Notice::tr("Login stopped", "登录已停止"));
                             } else {
-                                Notice::tr(
+                                self.notify_error(Notice::tr(
                                     "Login failed — see the Checkout window",
                                     "登录失败——请查看“检出”窗口",
-                                )
-                            });
+                                ));
+                            }
                         }
                     }
                     LoginPurpose::Modules { root } => {
@@ -1008,14 +1009,14 @@ impl App {
                                 )
                             };
                             checkout::warn_dialog(self, warning);
-                            self.set_status(if stopped {
-                                Notice::tr("Login stopped", "登录已停止")
+                            if stopped {
+                                self.notify_info(Notice::tr("Login stopped", "登录已停止"));
                             } else {
-                                Notice::tr(
+                                self.notify_error(Notice::tr(
                                     "Login failed — see the Checkout window",
                                     "登录失败——请查看“检出”窗口",
-                                )
-                            });
+                                ));
+                            }
                         }
                     }
                     LoginPurpose::Credentials { retry } => {
@@ -1027,7 +1028,7 @@ impl App {
                                 let dir = retry.dir.clone();
                                 let request = retry.request.clone();
                                 if self.start_in(dir, request, OutputKind::Console) {
-                                    self.set_status(Notice::tr("Retrying…", "正在重试…"));
+                                    self.notify_busy(Notice::tr("Retrying…", "正在重试…"));
                                 } else {
                                     credentials::open_retry(self, retry);
                                     if let Some(Dialog::Credentials(state)) = self.dialog.as_mut() {
@@ -1043,7 +1044,7 @@ impl App {
                                 if matches!(self.dialog, Some(Dialog::Credentials(_))) {
                                     self.dialog = None;
                                 }
-                                self.set_status(Notice::tr("Logged in", "已登录"));
+                                self.notify_success(Notice::tr("Logged in", "已登录"));
                             }
                             self.credentials_root.clear();
                         } else {
@@ -1064,11 +1065,11 @@ impl App {
                                     )
                                 };
                             }
-                            self.set_status(if stopped {
-                                Notice::tr("Login stopped", "登录已停止")
+                            if stopped {
+                                self.notify_info(Notice::tr("Login stopped", "登录已停止"));
                             } else {
-                                Notice::tr("Login failed", "登录失败")
-                            });
+                                self.notify_error(Notice::tr("Login failed", "登录失败"));
+                            }
                         }
                     }
                 }
@@ -1095,7 +1096,7 @@ impl App {
                     self.pending_checkout = None;
                     self.go_to(dir);
                     let path = self.dir.display().to_string();
-                    self.set_status(Notice::new(move |lang| {
+                    self.notify_success(Notice::new(move |lang| {
                         trf!(
                             lang,
                             "Checked out into {path}",
@@ -1135,14 +1136,14 @@ impl App {
                             )
                         };
                         checkout::reopen(self, pending, warning);
-                        self.set_status(if stopped {
-                            Notice::tr("Checkout stopped", "检出已停止")
+                        if stopped {
+                            self.notify_info(Notice::tr("Checkout stopped", "检出已停止"));
                         } else {
-                            Notice::tr(
+                            self.notify_error(Notice::tr(
                                 "Checkout failed — see the Checkout window",
                                 "检出失败——请查看“检出”窗口",
-                            )
-                        });
+                            ));
+                        }
                     }
                 }
             }
@@ -1152,10 +1153,10 @@ impl App {
                         self,
                         tr(lang, "Module list stopped.", "模块列表读取已停止。"),
                     );
-                    self.set_status(Notice::tr("Module list stopped", "模块列表读取已停止"));
+                    self.notify_info(Notice::tr("Module list stopped", "模块列表读取已停止"));
                 } else if exit_code == Some(0) {
                     checkout::warn_dialog(self, "");
-                    self.set_status(Notice::tr(
+                    self.notify_info(Notice::tr(
                         "Module list is in the Console",
                         "模块列表已显示在控制台中",
                     ));
@@ -1170,7 +1171,7 @@ impl App {
                             message = message
                         ),
                     );
-                    self.set_status(Notice::tr(
+                    self.notify_error_console(Notice::tr(
                         "Could not list modules — see the Console",
                         "无法列出模块——请查看控制台",
                     ));
@@ -1219,7 +1220,7 @@ impl App {
                         }
                     } else {
                         let file = wait.file.clone();
-                        self.set_status(Notice::new(move |lang| {
+                        self.notify_error(Notice::new(move |lang| {
                             trf!(
                                 lang,
                                 "No history for “{file}”: {message}",
@@ -1382,7 +1383,7 @@ impl App {
                     if stopped || code != 0 {
                         let file = plan.file.clone();
                         let detail = command_error(&self.captured, lang);
-                        self.set_status(Notice::new(move |lang| {
+                        self.notify_error_console(Notice::new(move |lang| {
                             trf!(
                                 lang,
                                 "Could not fetch “{file}” from the server: {detail}",
@@ -1393,7 +1394,7 @@ impl App {
                         }));
                     } else {
                         let file = plan.file.clone();
-                        self.set_status(Notice::new(move |lang| {
+                        self.notify_error_console(Notice::new(move |lang| {
                             trf!(
                                 lang,
                                 "The server did not send “{file}”; the request was not run",
@@ -1406,7 +1407,7 @@ impl App {
                         self.refresh_remote_listing();
                     }
                 } else if plan.dir != self.dir {
-                    self.set_status(folder_changed());
+                    self.notify_warning(folder_changed());
                 } else {
                     log::info!(target: "cvsdesk::ui", "action=get-then result=ok");
                     self.after_get = Some(plan);
@@ -1482,9 +1483,9 @@ impl App {
             .lines
             .push(tr(lang, "Stop requested.", "已请求停止。").into());
         if was_running {
-            self.set_status(Notice::tr("CVS stopped", "CVS 已停止"));
+            self.notify_info(Notice::tr("CVS stopped", "CVS 已停止"));
         } else {
-            self.set_status(Notice::tr("No command was running", "没有正在运行的命令"));
+            self.notify_info(Notice::tr("No command was running", "没有正在运行的命令"));
         }
     }
 
@@ -1503,7 +1504,7 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=open-folder"
             );
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Stop cvs before opening another folder",
                 "请先停止 cvs，再打开其他文件夹",
             ));
@@ -1545,7 +1546,7 @@ impl App {
                     "action=explore result=error {}",
                     cvsdesk::diag::io_error(&error)
                 );
-                self.set_status(Notice::tr(
+                self.notify_error(Notice::tr(
                     "Could not open the folder in Explorer",
                     "无法在资源管理器中打开该文件夹",
                 ));
@@ -1592,7 +1593,7 @@ impl App {
                     "action=reveal result=error {}",
                     cvsdesk::diag::io_error(&error)
                 );
-                self.set_status(Notice::tr(
+                self.notify_error(Notice::tr(
                     "Could not show the file in Explorer",
                     "无法在资源管理器中显示该文件",
                 ));
@@ -1602,7 +1603,7 @@ impl App {
 
     pub(super) fn edit_selected(&mut self) {
         if self.selection_is_all_remote() {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "The selected file is on the server; check it out first",
                 "所选文件位于服务器上；请先检出",
             ));
@@ -1640,7 +1641,7 @@ impl App {
                         "action=open result=error reason={}",
                         error
                     );
-                    self.set_status(Notice::tr("Could not open the file", "无法打开该文件"));
+                    self.notify_error(Notice::tr("Could not open the file", "无法打开该文件"));
                     break;
                 }
             }
@@ -1649,12 +1650,12 @@ impl App {
 
     pub(super) fn checked_out_edit(&mut self) {
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         let files = self.selected_local_names();
         if !self.selected.is_empty() && files.is_empty() {
-            self.set_status(selected_hidden());
+            self.notify_warning(selected_hidden());
             return;
         }
         let mut req = CommandRequest::new(Cmd::Edit);
@@ -1673,14 +1674,14 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=new-folder"
             );
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "Wait for the running command or folder read to finish",
                 "请等待正在运行的命令或文件夹读取完成",
             ));
             return;
         }
         if !self.has_cvs || self.repository.trim().is_empty() {
-            self.set_status(Notice::tr(
+            self.notify_warning(Notice::tr(
                 "This folder is not a CVS working copy",
                 "此文件夹不是 CVS 工作副本",
             ));
@@ -1700,7 +1701,7 @@ impl App {
                     name = name
                 ));
                 let folder = name.clone();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_success(Notice::new(move |lang| {
                     trf!(
                         lang,
                         "Created empty folder: {folder}",
@@ -1712,7 +1713,7 @@ impl App {
             }
             Err(error) => {
                 let detail = error.to_string();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_error(Notice::new(move |lang| {
                     trf!(
                         lang,
                         "Could not create folder: {detail}",

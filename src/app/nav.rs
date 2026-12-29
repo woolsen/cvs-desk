@@ -89,7 +89,7 @@ impl App {
                     "phase=open result=missing source=back"
                 );
                 let path = dir.display().to_string();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_error(Notice::new(move |lang| {
                     trf!(
                         lang,
                         "That folder is gone: {path}",
@@ -111,7 +111,7 @@ impl App {
                     "phase=open result=missing source=forward"
                 );
                 let path = dir.display().to_string();
-                self.set_status(Notice::new(move |lang| {
+                self.notify_error(Notice::new(move |lang| {
                     trf!(
                         lang,
                         "That folder is gone: {path}",
@@ -132,7 +132,7 @@ impl App {
             .filter(|p| p.is_dir())
             .map(Path::to_path_buf)
         else {
-            self.set_status(Notice::tr("This is the top folder", "这已经是顶级文件夹"));
+            self.notify_info(Notice::tr("This is the top folder", "这已经是顶级文件夹"));
             return;
         };
         self.go_to(parent);
@@ -150,6 +150,7 @@ impl App {
             Some(dir) => {
                 self.address = dir.display().to_string();
                 self.address_editing = false;
+                self.address_error = None;
                 self.go_to(dir);
                 true
             }
@@ -160,22 +161,22 @@ impl App {
                     "phase=open result=missing source=address empty={}",
                     typed.is_empty()
                 );
-                if typed.is_empty() {
-                    self.set_status(Notice::tr(
+                self.address_error = Some(if typed.is_empty() {
+                    Notice::tr(
                         "Type a folder path in the address bar",
                         "请在地址栏中输入文件夹路径",
-                    ));
+                    )
                 } else {
                     let typed = typed.to_string();
-                    self.set_status(Notice::new(move |lang| {
+                    Notice::new(move |lang| {
                         trf!(
                             lang,
                             "No such folder: {typed}",
                             "没有此文件夹：{typed}",
                             typed = typed
                         )
-                    }));
-                }
+                    })
+                });
                 false
             }
         }
@@ -220,6 +221,7 @@ impl App {
         // last-folder line is written to the settings file when the window closes.
         self.prefs.last_dir = self.dir.display().to_string();
         self.address = self.dir.display().to_string();
+        self.address_error = None;
         self.address_editing = false;
         // A search belongs to the folder it was typed in; a new folder would otherwise
         // look empty whenever its names do not match the old text. Reload view keeps it.

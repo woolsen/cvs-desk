@@ -48,6 +48,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
     let (remote_done_tx, remote_done_rx) = channel();
     App {
         address: dir.display().to_string(),
+        address_error: None,
         address_editing: false,
         focus_address: false,
         history: super::nav::History::new(dir.clone()),
@@ -122,6 +123,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         dialog: None,
         update: None,
         status: None,
+        notice: None,
         stop_requested: false,
         #[cfg(debug_assertions)]
         shot: None,
@@ -134,14 +136,14 @@ fn changing_the_language_rerenders_a_stored_notice() {
 
     let mut app = app_with_rows(vec![row("main.c", false)]);
     let file = "main.c".to_string();
-    app.set_status(Notice::new(move |lang| {
+    app.notify_info(Notice::new(move |lang| {
         trf!(lang, "Opening “{file}”", "正在打开“{file}”", file = file)
     }));
-    assert_eq!(app.status_text(), "Opening “main.c”");
+    assert_eq!(app.notice_text(), "Opening “main.c”");
     app.lang = Language::ZhHans;
-    assert_eq!(app.status_text(), "正在打开“main.c”");
+    assert_eq!(app.notice_text(), "正在打开“main.c”");
     app.lang = Language::En;
-    assert_eq!(app.status_text(), "Opening “main.c”");
+    assert_eq!(app.notice_text(), "Opening “main.c”");
 }
 
 pub(super) fn loaded(rows: Vec<Row>) -> entries::Loaded {
@@ -725,12 +727,12 @@ fn the_file_history_entry_needs_one_file() {
     app.selected = HashSet::from([0, 1]);
     app.history_selected();
     assert!(app.history_waiting.is_none());
-    assert!(app.status_text().contains("one file"));
+    assert!(app.notice_text().contains("one file"));
 
     app.selected = HashSet::from([2]);
     app.history_selected();
     assert!(app.history_waiting.is_none());
-    assert!(app.status_text().contains("not a folder"));
+    assert!(app.notice_text().contains("not a folder"));
 }
 
 #[test]
@@ -857,9 +859,9 @@ fn a_hidden_selection_does_not_run_a_command() {
 
     assert!(app.rx.is_none(), "no cvs command should have started");
     assert!(
-        app.status_text().contains("hidden by"),
+        app.notice_text().contains("hidden by"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
 }
 
@@ -886,9 +888,9 @@ fn a_filtered_empty_selection_does_not_open_commit() {
 
     assert!(app.dialog.is_none());
     assert!(
-        app.status_text().contains("Select files"),
+        app.notice_text().contains("Select files"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
 }
 
@@ -965,9 +967,9 @@ fn a_server_only_selection_does_not_run_a_local_command() {
 
     assert!(app.rx.is_none(), "no cvs command should have started");
     assert!(
-        app.status_text().contains("on the server"),
+        app.notice_text().contains("on the server"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
 }
 
@@ -1171,9 +1173,9 @@ fn a_file_that_appears_before_the_fetch_is_not_fetched_again() {
     app.start_get(plan);
 
     assert!(
-        app.status_text().contains("already in this folder"),
+        app.notice_text().contains("already in this folder"),
         "the file on disk wins: {}",
-        app.status_text()
+        app.notice_text()
     );
     assert!(app.get_then.is_none(), "no fetch was started");
     assert!(
@@ -1310,9 +1312,9 @@ fn a_failed_entry_write_starts_no_fetch() {
         app.runner.lines
     );
     assert!(
-        app.status_text().contains("Could not write"),
+        app.notice_text().contains("Could not write"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
     assert!(app.get_then.is_none());
 
@@ -1384,9 +1386,9 @@ fn a_failed_fetch_removes_its_record_and_drops_the_action() {
         app.runner.lines
     );
     assert!(
-        app.status_text().contains("Could not fetch"),
+        app.notice_text().contains("Could not fetch"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
     let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
     assert!(
@@ -1421,9 +1423,9 @@ fn a_fetch_that_did_not_arrive_is_reported_and_taken_back() {
         app.runner.lines
     );
     assert!(
-        app.status_text().contains("did not send"),
+        app.notice_text().contains("did not send"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
     let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
     assert!(
@@ -1461,9 +1463,9 @@ fn a_fetch_for_another_folder_is_dropped() {
         app.runner.lines
     );
     assert!(
-        app.status_text().contains("folder changed"),
+        app.notice_text().contains("folder changed"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
 
     fs::remove_dir_all(&other).ok();
@@ -1650,9 +1652,9 @@ fn a_server_only_selection_does_not_open_a_commit_dialog() {
 
     assert!(app.dialog.is_none());
     assert!(
-        app.status_text().contains("on the server"),
+        app.notice_text().contains("on the server"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
 }
 
@@ -2094,7 +2096,7 @@ fn a_successful_credentials_login_closes_its_window() {
     app.poll();
 
     assert!(app.dialog.is_none(), "the window must close after a login");
-    assert_eq!(app.status_text(), "Logged in");
+    assert_eq!(app.notice_text(), "Logged in");
     assert!(
         app.credentials_root.is_empty(),
         "the saved password must be read again for the key"
@@ -2133,7 +2135,7 @@ fn a_successful_credentials_login_runs_the_command_it_kept() {
         app.dialog.is_none(),
         "a successful login must not leave the window open"
     );
-    assert_eq!(app.status_text(), "Retrying…");
+    assert_eq!(app.notice_text(), "Retrying…");
     assert!(app.login_purpose.is_none());
 
     app.stop();
@@ -2277,15 +2279,20 @@ fn a_typo_in_the_address_keeps_the_folder_and_says_so() {
     assert!(!app.submit_address());
     assert_eq!(app.dir, root);
     assert!(
-        app.status_text().contains("No such folder"),
-        "{}",
-        app.status_text()
+        app.address_error
+            .as_ref()
+            .is_some_and(|error| error.text(app.lang).contains("No such folder")),
+        "the address field must show its own error"
     );
 
     app.address = "sub".into();
     assert!(app.submit_address());
     assert_eq!(app.dir, sub);
     assert!(!app.address_editing);
+    assert!(
+        app.address_error.is_none(),
+        "a good path clears the old error"
+    );
 
     fs::remove_dir_all(&root).ok();
 }

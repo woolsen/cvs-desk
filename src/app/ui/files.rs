@@ -301,6 +301,18 @@ impl App {
                         .hint_text(tr(lang, "Folder path", "文件夹路径"))
                         .margin(FIELD_MARGIN),
                 );
+                if response.changed() {
+                    self.address_error = None;
+                }
+                if self.address_error.is_some() {
+                    let visuals = ui.style().interact(&response);
+                    ui.painter().rect_stroke(
+                        response.rect.expand(visuals.expansion),
+                        visuals.corner_radius,
+                        egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 40, 40)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 let entered =
                     response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let escaped =
@@ -313,6 +325,7 @@ impl App {
                     }
                     // Clicking away abandons an edit; the bar always names what is shown.
                     self.address = self.dir.display().to_string();
+                    self.address_error = None;
                     self.address_editing = false;
                 }
                 response.on_hover_text(tr(
@@ -351,6 +364,7 @@ impl App {
                     .galley(pos, galley, text_color);
                 if response.clicked() {
                     self.address = self.dir.display().to_string();
+                    self.address_error = None;
                     self.address_editing = true;
                     self.focus_address = true;
                 }
@@ -383,6 +397,20 @@ impl App {
             // An invalid path leaves the field open with the typed text, so a typo can
             // be corrected instead of silently snapping back to the old folder.
             ui.memory_mut(|m| m.request_focus(address_id()));
+        }
+        if self.address_editing {
+            if let Some(error) = self.address_error.as_ref() {
+                let text = error.text(lang);
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text)
+                            .small()
+                            .color(egui::Color32::from_rgb(180, 40, 40)),
+                    )
+                    .wrap(),
+                );
+            }
         }
     }
 
@@ -1070,6 +1098,7 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
             self.address = self.dir.display().to_string();
+            self.address_error = None;
             self.address_editing = true;
             self.focus_address = true;
             return;
@@ -1104,7 +1133,7 @@ impl App {
             self.reload();
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::U)) {
             if self.root.trim().is_empty() {
-                self.set_status(Notice::tr(
+                self.notify_warning(Notice::tr(
                     "This folder is not a CVS working copy",
                     "此文件夹不是 CVS 工作副本",
                 ));
@@ -1532,7 +1561,7 @@ impl App {
                     return;
                 };
                 if row.is_dir {
-                    self.set_status(Notice::tr(
+                    self.notify_warning(Notice::tr(
                         "File History needs a file, not a folder",
                         "文件历史需要选择文件，而不是文件夹",
                     ));
@@ -1570,7 +1599,7 @@ impl App {
                     return;
                 };
                 if row.origin == Origin::Remote {
-                    self.set_status(Notice::tr(
+                    self.notify_warning(Notice::tr(
                         "The selected item is on the server; check it out first",
                         "所选项目位于服务器上；请先检出",
                     ));
@@ -3074,6 +3103,26 @@ mod tests {
         check_accesskit_focus(&next);
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_invalid_address_shows_its_error_under_the_field() {
+        let ctx = list_ctx();
+        typography::install(&ctx);
+        let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+        app.address = "not-there".into();
+        app.address_editing = true;
+        app.focus_address = true;
+        assert!(!app.submit_address());
+
+        let _ = run_list(&ctx, &mut app, Vec::new());
+        let frame = run_list(&ctx, &mut app, Vec::new());
+
+        let error = text_pos(&frame, "No such folder: not-there")
+            .expect("the error text is painted below the address field");
+        let field = text_pos(&frame, "not-there").expect("the typed path stays in the field");
+        assert!(error.y > field.y, "the error sits beneath the field");
+        assert!(app.address_editing, "the field stays open for a correction");
     }
 
     #[test]

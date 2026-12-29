@@ -30,6 +30,12 @@ pub(super) fn show(
         .default_width(560.0)
         .show(ctx, |ui| {
             repository::show(ui, connection, None, lang);
+            if let Some(problem) = connection.problem_for(lang) {
+                ui.colored_label(
+                    egui::Color32::from_rgb(150, 90, 0),
+                    egui::RichText::new(problem).small(),
+                );
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(tr(lang, "Repository (module):", "仓库（模块）："));
@@ -183,6 +189,66 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window_texts(ctx: &egui::Context, mut draw: impl FnMut()) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        ));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = crate::app::ui::test_run(ctx, input.clone(), |_ui| draw());
+            texts.clear();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn the_import_window_says_what_the_connection_is_missing() {
+        let ctx = egui::Context::default();
+        crate::app::ui::fonts::install(&ctx);
+        let mut vendor = String::new();
+        let mut release = String::new();
+        let mut message = String::new();
+        let mut module = String::new();
+        let mut connection = ConnectionForm::default();
+        let prefs = Prefs::default();
+        let texts = window_texts(&ctx, || {
+            let _ = show(
+                &ctx,
+                &mut vendor,
+                &mut release,
+                &mut message,
+                &mut module,
+                &mut connection,
+                &prefs,
+                Language::En,
+            );
+        });
+
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Enter a repository connection."),
+            "the missing connection must be visible, not only in a hover tooltip: {texts:?}"
+        );
+    }
 
     #[test]
     fn import_runs_against_the_root_in_the_dialog() {

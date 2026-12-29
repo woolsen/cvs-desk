@@ -27,6 +27,7 @@ use crate::app::shot::ShotJob;
 mod actions;
 mod dev;
 mod dialogs;
+mod feedback;
 mod files;
 mod i18n;
 mod nav;
@@ -160,6 +161,9 @@ pub(crate) struct App {
     dir: PathBuf,
     /// What the address bar shows. Kept in step with `dir`, and editable by the user.
     address: String,
+    /// Why the typed path could not be opened; shown under the address field until the
+    /// user edits it, cancels, or opens a valid path.
+    address_error: Option<i18n::Notice>,
     /// True while the address bar is a text field taking the keyboard; false while it
     /// shows the readable tail of the current path.
     address_editing: bool,
@@ -312,6 +316,8 @@ pub(crate) struct App {
     /// Data for the status bar, never a pre-rendered sentence, so a language change also
     /// changes a message that is already on screen.
     status: Option<i18n::Notice>,
+    /// The latest action result shown by the message bar above the status bar.
+    notice: Option<feedback::OperationNotice>,
     /// Set when the user stops a running command, so its killed exit code is not
     /// reported as an error.
     stop_requested: bool,
@@ -456,6 +462,7 @@ impl App {
 
         let mut app = Self {
             address: dir.display().to_string(),
+            address_error: None,
             address_editing: false,
             focus_address: false,
             history: nav::History::new(dir.clone()),
@@ -530,6 +537,7 @@ impl App {
             dialog: None,
             update: None,
             status: None,
+            notice: None,
             stop_requested: false,
             #[cfg(debug_assertions)]
             shot: dev.shot.clone().map(|p| ShotJob {
@@ -812,7 +820,7 @@ impl App {
                     target: "cvsdesk::folder",
                     "phase=read-end result=worker-vanished"
                 );
-                self.set_status(Notice::tr("Could not read this folder", "无法读取此文件夹"));
+                self.notify_error(Notice::tr("Could not read this folder", "无法读取此文件夹"));
             }
             _ => {}
         }
@@ -862,6 +870,11 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        let now = Instant::now();
+        self.expire_notice(now);
+        if let Some(deadline) = self.notice_deadline() {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        }
         self.save_server_cache_if_due();
         #[cfg(debug_assertions)]
         self.shot_tick(ctx);

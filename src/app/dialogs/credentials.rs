@@ -50,7 +50,7 @@ impl CredentialsState {
 /// Open the credentials for the working copy on screen.
 pub(crate) fn open_current(app: &mut App) {
     if app.dialog.is_some() {
-        app.set_status(Notice::tr(
+        app.notify_warning(Notice::tr(
             "Close the open window first.",
             "请先关闭已打开的窗口。",
         ));
@@ -75,7 +75,7 @@ pub(crate) fn open_retry(app: &mut App, retry: RetryAfterLogin) {
     }
     let state = CredentialsState::new(root, retry.dir.clone(), Some(retry));
     app.open_dialog(Dialog::Credentials(Box::new(state)));
-    app.set_status(Notice::tr("Login needed", "需要登录"));
+    app.notify_info(Notice::tr("Login needed", "需要登录"));
 }
 
 pub(super) fn show(
@@ -227,7 +227,7 @@ fn start_login(
     req.password = Some(password);
     if app.start_in(dir, req, OutputKind::Console) {
         app.login_purpose = Some(LoginPurpose::Credentials { retry });
-        app.set_status(Notice::tr("Logging in…", "正在登录…"));
+        app.notify_busy(Notice::tr("Logging in…", "正在登录…"));
         true
     } else {
         false

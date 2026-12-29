@@ -874,7 +874,7 @@ mod tests {
         // The client runs in this process now, so Stop only asks it to return; the runner
         // stays busy until the worker reports Done.
         assert!(app.stop_requested, "Stop must ask the command to end");
-        assert_eq!(app.status_text(), "CVS stopped");
+        assert_eq!(app.notice_text(), "CVS stopped");
         app.runner.finish(1);
         assert!(!app.runner.running, "Done makes the runner idle again");
     }

@@ -161,7 +161,7 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
         .err()
         .map(|error| error.to_string());
     match failure {
-        None => app.set_status(Notice::tr("Preferences saved", "偏好设置已保存")),
+        None => app.notify_success(Notice::tr("Preferences saved", "偏好设置已保存")),
         Some(error) => {
             // The text in the console is a log line, so it is written once in the language
             // current at the moment of failure. The detailed OS error stays verbatim.
@@ -171,7 +171,7 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
                 "无法保存设置：{error}",
                 error = error
             ));
-            app.set_status(Notice::tr(
+            app.notify_error_console(Notice::tr(
                 "Preferences kept for this session only",
                 "偏好设置仅在本次运行中保留",
             ));

@@ -639,7 +639,7 @@ impl crate::app::App {
             }
         }
         if let Some(status) = status {
-            self.set_status(status);
+            self.notify_success(status);
         }
     }
 

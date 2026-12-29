@@ -220,19 +220,25 @@ pub(super) fn show(
         .resizable(false)
         .default_width(640.0)
         .show(ctx, |ui| {
+            let connection_problem = connection_problem(state, has_cvs, lang);
             repository::show(
                 ui,
                 &mut state.connection,
                 Some(&mut state.password),
                 lang,
             );
+            if let Some(problem) = &connection_problem {
+                ui.colored_label(
+                    egui::Color32::from_rgb(150, 90, 0),
+                    egui::RichText::new(problem).small(),
+                );
+            }
             ui.separator();
             ui.label(tr(
                 lang,
                 "Checkout a module into a folder.",
                 "将模块检出到文件夹。",
             ));
-            let connection_problem = connection_problem(state, has_cvs, lang);
             ui.horizontal(|ui| {
                 ui.label(tr(lang, "Module:", "模块："));
                 ui.add(egui::TextEdit::singleline(&mut state.module).desired_width(220.0));
@@ -850,7 +856,7 @@ pub(crate) fn start_pending(
         app.checkout_waiting = Some(pending.target.dir.clone());
         pending.dialog.warning.clear();
         app.pending_checkout = Some(pending);
-        app.set_status(Notice::tr("Checking out…", "正在检出…"));
+        app.notify_busy(Notice::tr("Checking out…", "正在检出…"));
         None
     } else {
         Some(pending)
@@ -878,7 +884,7 @@ fn start_login(app: &mut App, root: String, password: String, purpose: LoginPurp
     req.password = Some(password);
     if app.start(req, OutputKind::Console) {
         app.login_purpose = Some(purpose);
-        app.set_status(Notice::tr("Logging in…", "正在登录…"));
+        app.notify_busy(Notice::tr("Logging in…", "正在登录…"));
         true
     } else {
         false
@@ -903,11 +909,12 @@ pub(crate) fn reopen(app: &mut App, pending: PendingCheckout, warning: String) {
 /// Put a warning in the Checkout window when it is still open.
 pub(crate) fn warn_dialog(app: &mut App, warning: impl Into<String>) {
     let warning = warning.into();
+    let shown_in_dialog = matches!(app.dialog, Some(Dialog::Checkout(_)));
     if let Some(Dialog::Checkout(state)) = app.dialog.as_mut() {
         state.warning = warning.clone();
     }
-    if !warning.is_empty() {
-        app.set_status(Notice::raw(warning));
+    if !warning.is_empty() && !shown_in_dialog {
+        app.notify_error(Notice::raw(warning));
     }
 }
 
@@ -984,7 +991,7 @@ pub(crate) fn start_module_list(app: &mut App, root: String) -> bool {
     let req = modules_request(&root);
     if app.start(req, OutputKind::Console) {
         app.module_list_waiting = true;
-        app.set_status(Notice::tr(
+        app.notify_busy(Notice::tr(
             "Reading the module list — see the Console",
             "正在读取模块列表——请查看控制台",
         ));
@@ -1013,6 +1020,54 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn window_texts(ctx: &egui::Context, mut draw: impl FnMut()) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        ));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = crate::app::ui::test_run(ctx, input.clone(), |_ui| draw());
+            texts.clear();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn the_checkout_window_says_what_the_connection_is_missing() {
+        let ctx = egui::Context::default();
+        crate::app::ui::fonts::install(&ctx);
+        let mut state = CheckoutDialog::new("", false, String::new());
+        state.module = MODULE.into();
+        let base = PathBuf::from(r"C:\work");
+        let texts = window_texts(&ctx, || {
+            let _ = show(&ctx, &mut state, &base, false, false, Language::En);
+        });
+
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Enter a repository, or open a CVS working copy."),
+            "the missing connection must be visible, not only in a hover tooltip: {texts:?}"
+        );
     }
 
     #[test]

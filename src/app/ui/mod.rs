@@ -6,6 +6,7 @@ use cvsdesk::entries::State;
 use crate::app::App;
 
 pub(super) mod diff_view;
+mod feedback;
 pub(super) mod files;
 mod menu;
 mod output;
@@ -21,6 +22,7 @@ impl App {
     pub(super) fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         self.ui_menu(ui, frame);
         self.ui_status_bar(ui);
+        self.ui_operation_notice(ui);
         self.ui_output(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             self.ui_file_list(ui);

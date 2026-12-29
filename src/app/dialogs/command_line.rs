@@ -63,7 +63,7 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
     };
     let parts = words(&text);
     if parts.is_empty() {
-        app.set_status(Notice::tr("Enter a cvs command", "请输入 cvs 命令"));
+        app.notify_warning(Notice::tr("Enter a cvs command", "请输入 cvs 命令"));
         return;
     }
     // The whole line goes to the project's own client as typed. The window does not
