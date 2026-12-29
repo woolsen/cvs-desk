@@ -492,13 +492,21 @@ impl App {
             RemoteState::Off => {
                 tr(lang, "Server names not loaded", "尚未加载服务器名称").to_string()
             }
+            RemoteState::Loading if self.remote.as_ref().is_some_and(|loader| loader.deep) => tr(
+                lang,
+                "Checking server subfolders…",
+                "正在检查服务器子文件夹…",
+            )
+            .to_string(),
             RemoteState::Loading if self.remote_found > 0 => trf!(
                 lang,
-                "Checking server… {found} found",
-                "正在检查服务器…已找到 {found} 项",
+                "Checking server files… {found} found",
+                "正在检查服务器文件…已找到 {found} 项",
                 found = self.remote_found
             ),
-            RemoteState::Loading => tr(lang, "Checking server…", "正在检查服务器…").to_string(),
+            RemoteState::Loading => {
+                tr(lang, "Checking server files…", "正在检查服务器文件…").to_string()
+            }
             RemoteState::Ready => trf!(
                 lang,
                 "{remote} on server",

@@ -57,11 +57,11 @@ impl App {
                     ui.label(egui::RichText::new(self.remote_status_label(lang)).weak())
                         .on_hover_text(tr(
                             lang,
-                            "Repository names are read with rlog -R -l and kept for reuse; a \
-                         folder whose child names are not known yet is walked once with rlog -R, \
-                         and Refresh server list walks it again.",
-                            "仓库名称通过 rlog -R -l 读取并缓存以便复用；尚未读取子文件夹名称的文件夹\
-                         会通过 rlog -R 遍历一次，“刷新服务器列表”会再次遍历。",
+                            "Repository names are read from the server and kept for reuse. The \
+                         open folder's files are read first, then its direct subfolders are \
+                         listed. Refresh server list reads both again.",
+                            "仓库名称从服务器读取并缓存以便复用。先读取当前文件夹的文件，再列出其\
+                         直接子文件夹。“刷新服务器列表”会重新读取这两部分。",
                         ));
                     if self.remote_state == RemoteState::Loading
                         && ui

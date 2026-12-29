@@ -323,11 +323,11 @@ impl App {
     /// server.
     pub(super) fn update_whole_folder(&mut self) {
         if self.selection_is_all_remote() {
-            self.set_status(selected_on_server());
+            self.notify_warning(selected_on_server());
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
-            self.set_status(selected_hidden());
+            self.notify_warning(selected_hidden());
             return;
         }
         let mut req = CommandRequest::new(Cmd::Update);

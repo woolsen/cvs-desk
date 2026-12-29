@@ -131,8 +131,8 @@ impl App {
                         )
                         .on_hover_text(tr(
                             lang,
-                            "Read this folder's names again; the child folder names are walked with rlog -R",
-                            "重新读取此文件夹的名称；子文件夹名称通过 rlog -R 遍历",
+                            "Read this folder's files and direct subfolders again",
+                            "重新读取此文件夹的文件和直接子文件夹",
                         ))
                         .clicked()
                     {

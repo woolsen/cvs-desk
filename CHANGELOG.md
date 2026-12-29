@@ -6,6 +6,13 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A folder's repository listing no longer walks the module's whole subtree with `rlog -R`.
+  Direct subfolders are read with a `cvs -n update -d` preview in a throwaway probe folder, so
+  large modules open quickly; each folder's names are still cached for reuse. The status bar
+  now names file reading and subfolder reading separately, and Stop cancels a folder scan.
+
 ## [0.1.3] - 2026-12-02
 
 ### Added

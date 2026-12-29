@@ -924,8 +924,8 @@ impl App {
         let cache_note = self.remote_cache_note(lang);
         let base_hint = tr(
             lang,
-            "Names the server has in this folder that this checkout does not. Read with rlog -R -l for this folder only; Refresh reads the whole subtree.",
-            "服务器在此文件夹中拥有、但当前检出尚未包含的名称。仅用 rlog -R -l 读取此文件夹；刷新会读取整个子树。",
+            "Names the server has in this folder that this checkout does not. The folder's files are read with rlog -R -l and its direct subfolders with a dry-run update.",
+            "服务器在此文件夹中拥有、但当前检出尚未包含的名称。文件夹的文件通过 rlog -R -l 读取，直接子文件夹通过试运行的 update 读取。",
         );
         let server_hint = if cache_note.is_empty() {
             base_hint.to_string()

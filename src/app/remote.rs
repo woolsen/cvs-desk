@@ -8,11 +8,10 @@
 //!
 //! `rlog -l` names files only; it never reports the child folders, so a folder this working
 //! copy has not checked out would have no row at all. When the cached folder list is not
-//! known, a names-only subtree read (`cvs rlog -R`, without `-l`) follows the file read and
-//! records every folder below the open one. It carries no headers, so it is much cheaper
-//! than the detailed read, and it runs in the background while the list stays usable.
-//! **Refresh server list** runs it as well, which is how folders that are new on the server
-//! appear.
+//! known, a quick `cvs -n update -d` preview in an empty probe folder of the open folder
+//! asks the server for its direct child folders only. It never walks the repository subtree,
+//! never writes the working copy, and carries no file headers. **Refresh server list**
+//! runs it as well.
 //!
 //! Every folder is remembered in [`cvsdesk::server_cache`]. A scan that outlives the folder
 //! it started in finishes in a background thread and still fills the cache.
@@ -48,9 +47,9 @@ pub(super) enum Msg {
     Failed(String),
 }
 
-/// A running `cvs rlog` and the channel that carries its lines back. A files-only read
-/// lists the open folder's files (`-l`); a folder-discovery read walks the subtree without
-/// `-l` to learn the child folders.
+/// A running `cvs` request and the channel that carries its lines back. A files-only
+/// read lists the open folder's files (`rlog -l`); a folder scan asks for its direct
+/// subfolders with `cvs -n update -d` in a throwaway probe folder.
 pub(super) struct Loader {
     pub(super) rx: Receiver<Msg>,
     /// The cache key of the folder this scan was started for.
@@ -58,7 +57,7 @@ pub(super) struct Loader {
     pub(super) root: String,
     pub(super) repo: String,
     pub(super) seq: u64,
-    /// True for the names-only subtree read that finds folders.
+    /// True for the folder scan that asks the server for this folder's direct subfolders.
     pub(super) deep: bool,
     started: Instant,
     cancel: CancelToken,
@@ -78,12 +77,37 @@ impl Loader {
 
         std::thread::spawn(move || {
             let mut sink = RemoteSink { tx };
+            // A folder scan runs in an empty probe folder so the server reports only the
+            // open folder's direct subfolders, independent of the real working-copy tree.
+            let probe = if deep {
+                let session = match cvsdesk::temp::Session::new() {
+                    Ok(session) => session,
+                    Err(error) => {
+                        let _ = sink.tx.send(Msg::Failed(error.to_string()));
+                        return;
+                    }
+                };
+                if let Err(error) =
+                    cvsdesk::cvs_client::work::skeleton::write_probe(&dir, session.dir())
+                {
+                    let _ = sink.tx.send(Msg::Failed(error.to_string()));
+                    return;
+                }
+                Some(session)
+            } else {
+                None
+            };
+            let cwd = probe
+                .as_ref()
+                .map_or_else(|| dir.clone(), |session| session.dir().to_path_buf());
             let request = Request {
-                cwd: dir,
+                cwd,
                 args: scan_args(&command_repo, deep),
                 password: None,
             };
-            match engine::run(request, &mut sink, &worker_cancel) {
+            let outcome = engine::run(request, &mut sink, &worker_cancel);
+            drop(probe);
+            match outcome {
                 Ok(code) => {
                     let _ = sink.tx.send(Msg::Done(code));
                 }
@@ -133,7 +157,7 @@ pub(super) struct Detached {
     /// False when the user asked for a fresh read: the old result must not refill the
     /// cache after Refresh cleared it.
     accept: bool,
-    /// True for the names-only subtree read that finds folders.
+    /// True for the folder scan that asks the server for this folder's direct subfolders.
     deep: bool,
     /// How many names were on screen when the scan was left; shown again on return.
     found: usize,
@@ -230,8 +254,8 @@ impl App {
                     return;
                 }
                 if entry.files_complete && entry.is_fresh(now) && !entry.complete && !checking {
-                    // The files are fresh; only the child folder names were never read.
-                    // A names-only subtree read finds them without rereading the files.
+                    // The files are fresh; only the direct subfolder names were never read.
+                    // A quick dry-run update lists them without rereading the files.
                     self.remote_state = RemoteState::Loading;
                     log::debug!(
                         target: "cvsdesk::remote",
@@ -424,6 +448,15 @@ impl App {
         let Some(loader) = self.remote.take() else {
             return;
         };
+        if loader.deep {
+            // A direct-folder scan is cheap; cancel it rather than leave it behind.
+            self.remote_parser = None;
+            self.remote_lines.clear();
+            self.remote_pending.clear();
+            self.remote_found = 0;
+            self.remote_state = RemoteState::Off;
+            return;
+        }
         let Some(parser) = self.remote_parser.take() else {
             self.remote_lines.clear();
             self.remote_pending.clear();
@@ -539,7 +572,11 @@ impl App {
         self.remote_last_merge = Instant::now();
         self.remote_state = RemoteState::Loading;
         let root_path = entries::parse_cvsroot(&self.root).4;
-        self.remote_parser = Some(Parser::new(&self.repository, &root_path));
+        self.remote_parser = if deep {
+            None
+        } else {
+            Some(Parser::new(&self.repository, &root_path))
+        };
         self.remote = Some(Loader::start(
             &self.dir,
             &self.root,
@@ -572,6 +609,19 @@ impl App {
             log::info!(
                 target: "cvsdesk::remote",
                 "phase=end result=stopped found={found}"
+            );
+            return;
+        }
+        if self.remote.as_ref().is_some_and(|loader| loader.deep) {
+            self.remote = None;
+            self.remote_lines.clear();
+            self.remote_pending.clear();
+            self.remote_found = 0;
+            let found = self.scope_counts().1;
+            self.set_status(server_folders_stopped(found));
+            log::info!(
+                target: "cvsdesk::remote",
+                "phase=end result=stopped folder_scan=true found={found}"
             );
             return;
         }
@@ -642,16 +692,31 @@ impl App {
         let elapsed = loader.started.elapsed().as_millis();
         let line_count = self.remote_lines.len();
         let root_path = entries::parse_cvsroot(&loader.root).4;
-        let scan = self
-            .remote_parser
-            .take()
-            .map(|parser| parser.finish())
-            .unwrap_or_else(|| {
-                cvsdesk::remote::parse(&self.remote_lines, &loader.repo, &root_path)
-            });
+        let scan = if deep {
+            // A folder scan asks the server only for the open folder's direct subfolders.
+            // Its reply carries the update header/file lines too, so only the directory
+            // notices are kept.
+            Scan {
+                listing: Listing {
+                    dirs: cvsdesk::remote::parse_update_dirs(&self.remote_lines),
+                    ..Default::default()
+                },
+                folders: Vec::new(),
+            }
+        } else {
+            self.remote_parser
+                .take()
+                .map(|parser| parser.finish())
+                .unwrap_or_else(|| {
+                    cvsdesk::remote::parse(&self.remote_lines, &loader.repo, &root_path)
+                })
+        };
         let error = cvsdesk::remote::error_line(&self.remote_lines).map(str::to_string);
         let missing = error.as_deref().is_some_and(is_missing_module);
-        let ok = matches!(&finished, Ok(0)) && error.is_none();
+        let ok = match &finished {
+            Ok(code) => scan_ok(deep, *code, error.as_deref()),
+            Err(_) => false,
+        };
         let refresh_folders = std::mem::take(&mut self.remote_folders_after);
         let mut files_entry = None;
         if ok {
@@ -667,10 +732,10 @@ impl App {
         }
 
         match &finished {
-            Ok(0) if error.is_none() => {
+            Ok(code) if scan_ok(deep, *code, error.as_deref()) => {
                 log::info!(
                     target: "cvsdesk::remote",
-                    "phase=end code=0 deep={deep} found={} lines={} elapsed_ms={}",
+                    "phase=end code={code} deep={deep} found={} lines={} elapsed_ms={}",
                     self.remote_found,
                     line_count,
                     elapsed
@@ -782,7 +847,10 @@ impl App {
             }
         }
         let missing = finished.error.as_deref().is_some_and(is_missing_module);
-        let ok = matches!(&finished.outcome, Ok(0)) && finished.error.is_none();
+        let ok = matches!(
+            &finished.outcome,
+            Ok(code) if scan_ok(finished.deep, *code, finished.error.as_deref())
+        );
         let current = finished.root == self.root && finished.repo == self.repository;
         if ok {
             let stored = if finished.deep {
@@ -946,7 +1014,7 @@ impl App {
     }
 
     /// Show a finished read. Its file list is the folder's whole file list, so names the
-    /// server no longer has drop off; a folder-discovery read supplies the folder's child
+    /// server no longer has drop off; a folder scan supplies the folder's direct child
     /// folders, and the working copy supplies the rest.
     fn apply_files_only(&mut self, scan: &Scan, stored: Option<Arc<server_cache::Entry>>) {
         if let Some(entry) = stored.or_else(|| {
@@ -983,7 +1051,8 @@ impl App {
         Some(entry)
     }
 
-    /// Store the folders a finished subtree read found. The files and details a files-only
+    /// Store the direct folders a finished folder scan found, or the folders a legacy
+    /// subtree scan found below the requested folder. The files and details a files-only
     /// read already put in the cache stay.
     fn remember_dirs(
         &mut self,
@@ -1014,7 +1083,14 @@ impl App {
                 Some(&current),
             );
         }
-        let pruned = self.remote_cache.retain_descendants(root, repo, &keep, seq);
+        // A folder scan knows only this folder's direct children, so it must not prune the
+        // cached entries of its descendants. A reply that names descendants can prune
+        // stale ones as before.
+        let pruned = if scan.folders.is_empty() {
+            0
+        } else {
+            self.remote_cache.retain_descendants(root, repo, &keep, seq)
+        };
         log::info!(
             target: "cvsdesk::remote",
             "phase=cache result=folders folders={} pruned={pruned}",
@@ -1160,18 +1236,36 @@ impl App {
 
 /// The arguments that read repository names. A visit adds `-l`, which stays on the open
 /// folder, `-r -N`, which asks for each file's head without its history, and `-R`, which
-/// keeps the reply to the RCS file names. A folder-discovery read drops `-l` and `-r -N`:
-/// it walks the subtree, prints a `Logging` line for every folder, and carries names only.
+/// keeps the reply to the RCS file names. A folder scan runs `cvs -n update -d`: `-n` is
+/// the reference's global preview switch before the command, and the scan runs in an empty
+/// probe folder so it asks only for the direct subfolders of the open folder instead of
+/// walking the whole repository tree.
 fn scan_args(repo: &str, deep: bool) -> Vec<String> {
-    let mut args = vec!["-z9".to_string(), "rlog".to_string()];
-    if !deep {
-        args.push("-r".to_string());
-        args.push("-N".to_string());
-        args.push("-l".to_string());
+    if deep {
+        return vec![
+            "-z9".to_string(),
+            "-q".to_string(),
+            "-n".to_string(),
+            "update".to_string(),
+            "-d".to_string(),
+        ];
     }
-    args.push("-R".to_string());
-    args.push(repo.to_string());
-    args
+    vec![
+        "-z9".to_string(),
+        "rlog".to_string(),
+        "-r".to_string(),
+        "-N".to_string(),
+        "-l".to_string(),
+        "-R".to_string(),
+        repo.to_string(),
+    ]
+}
+
+/// True when a remote scan's exit code is a successful result. The bundled client's preview
+/// update reports what would change by exiting 1, so a folder scan accepts 0 or 1; an `rlog`
+/// read accepts only 0. Any error line makes either result a failure.
+fn scan_ok(deep: bool, code: i32, error: Option<&str>) -> bool {
+    error.is_none() && (code == 0 || (deep && code == 1))
 }
 
 /// True when two repository paths are the same or one is inside the other.
@@ -1638,16 +1732,17 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_scan_walks_the_subtree_for_names_only() {
+    fn a_folder_scan_asks_only_for_this_folders_subdirectories() {
         assert_eq!(
             scan_args("sampleproj/docs", true),
             vec![
                 "-z9".to_string(),
-                "rlog".to_string(),
-                "-R".to_string(),
-                "sampleproj/docs".to_string()
+                "-q".to_string(),
+                "-n".to_string(),
+                "update".to_string(),
+                "-d".to_string()
             ],
-            "finding folders must not ask for revisions or stop at the open folder"
+            "the folder scan uses the reference's global -n before update -d"
         );
     }
 
@@ -1706,15 +1801,96 @@ mod tests {
     }
 
     #[test]
-    fn the_status_label_counts_the_names_while_the_listing_runs() {
+    fn a_folder_scan_accepts_the_preview_exit_code() {
+        assert!(
+            scan_ok(true, 1, None),
+            "the bundled client's preview update exits 1 when it reports folders or files"
+        );
+        assert!(scan_ok(true, 0, None));
+        assert!(!scan_ok(false, 1, None), "a failed rlog is still a failure");
+        assert!(!scan_ok(true, 1, Some("cvs [update aborted]")));
+    }
+
+    #[test]
+    fn the_status_label_counts_the_names_while_the_file_listing_runs() {
         let mut app = app_with_rows(Vec::new());
         app.remote_state = RemoteState::Loading;
         app.remote_found = 123;
 
         assert_eq!(
             app.remote_status_label(Language::En),
-            "Checking server… 123 found"
+            "Checking server files… 123 found"
         );
+    }
+
+    #[test]
+    fn the_status_label_names_a_folder_scan_separately() {
+        let mut app = app_with_rows(Vec::new());
+        let (mut loader, tx) = test_loader(":pserver:ann@host:/repo", "sampleproj/docs", 9);
+        loader.deep = true;
+        app.remote = Some(loader);
+        app.remote_state = RemoteState::Loading;
+
+        assert_eq!(
+            app.remote_status_label(Language::En),
+            "Checking server subfolders…"
+        );
+        drop(tx);
+    }
+
+    #[test]
+    fn a_direct_folder_scan_keeps_known_child_cache_entries() {
+        let mut app = app_with_rows(Vec::new());
+        let root = ":pserver:ann@host:/repo";
+        let child = server_cache::key(root, "sampleproj/docs/child");
+        app.remote_cache.put_complete(
+            child.clone(),
+            Listing {
+                files: vec!["old.txt".to_string()],
+                dirs: Vec::new(),
+                ..Default::default()
+            },
+            server_cache::now(),
+            1,
+            None,
+        );
+        let folders = Scan {
+            listing: Listing {
+                dirs: vec!["child".to_string(), "sibling".to_string()],
+                ..Default::default()
+            },
+            folders: Vec::new(),
+        };
+
+        let stored = app.remember_dirs(root, "sampleproj/docs", 2, &folders);
+
+        assert!(stored.is_some_and(|entry| entry.complete));
+        assert!(
+            app.remote_cache.get(&child).is_some(),
+            "a direct folder scan does not know about descendants and must not drop them"
+        );
+    }
+
+    #[test]
+    fn stopping_a_folder_scan_cancels_it() {
+        let mut app = app_with_rows(vec![row("local.txt", false)]);
+        app.root = ":pserver:ann@host:/repo".to_string();
+        app.repository = "sampleproj/docs".to_string();
+        let (mut loader, tx) = test_loader(&app.root, &app.repository, 5);
+        loader.deep = true;
+        app.remote = Some(loader);
+        app.remote_state = RemoteState::Loading;
+
+        app.stop_remote_listing();
+
+        assert_eq!(app.remote_state, RemoteState::Stopped);
+        assert!(app.remote.is_none(), "Stop must cancel the running scan");
+        assert!(
+            app.status_text().contains("stopped"),
+            "{}",
+            app.status_text()
+        );
+        drop(tx);
     }
 
     #[test]

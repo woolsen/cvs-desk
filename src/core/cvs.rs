@@ -211,6 +211,12 @@ impl CommandRequest {
             args.extend(raw.iter().cloned());
             return args;
         }
+        // `-n` is the reference's global "do not execute" switch. It belongs before
+        // the command name; after `update` it would be an extension, not the
+        // reference's syntax.
+        if matches!(self.cmd, Cmd::QueryUpdate) {
+            args.push("-n".into());
+        }
         args.push(self.cmd.name().to_string());
 
         // `-P` is an update/checkout switch. Putting it in the global options made a
@@ -220,7 +226,7 @@ impl CommandRequest {
         }
 
         match self.cmd {
-            Cmd::QueryUpdate => args.push("-n".into()),
+            Cmd::QueryUpdate => {}
             Cmd::AddBinary => args.push("-kb".into()),
             Cmd::AddUnicode => args.push("-ku".into()),
             Cmd::Commit => {
@@ -598,7 +604,11 @@ mod tests {
 
         let mut query = CommandRequest::new(Cmd::QueryUpdate);
         query.prune = true;
-        assert_eq!(query.to_args("", &[]), vec!["update", "-P", "-n"]);
+        assert_eq!(
+            query.to_args("", &[]),
+            vec!["-n", "update", "-P"],
+            "the reference's global -n comes before the command"
+        );
 
         let mut checkout = CommandRequest::new(Cmd::Checkout);
         checkout.prune = true;

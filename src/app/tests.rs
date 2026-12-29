@@ -936,7 +936,7 @@ fn an_unfinished_listing_never_reports_zero() {
     app.remote_state = RemoteState::Loading;
     assert_eq!(
         app.remote_status_label(super::i18n::Language::En),
-        "Checking server…"
+        "Checking server files…"
     );
 
     app.remote_state = RemoteState::Failed;
@@ -1632,9 +1632,9 @@ fn update_all_does_nothing_for_a_server_only_selection() {
 
     assert!(app.runner.lines.is_empty(), "{:?}", app.runner.lines);
     assert!(
-        app.status_text().contains("on the server"),
+        app.notice_text().contains("on the server"),
         "{}",
-        app.status_text()
+        app.notice_text()
     );
 }
 

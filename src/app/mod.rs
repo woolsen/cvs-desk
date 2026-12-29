@@ -228,8 +228,8 @@ pub(crate) struct App {
     remote_enabled: bool,
     remote_seq: u64,
     remote_lines: Vec<String>,
-    /// Reads the running listing's lines as they arrive, so names can appear before
-    /// `rlog -R` has walked the whole folder.
+    /// Reads the running file listing's lines as they arrive, so names can appear before
+    /// `rlog` has finished. A folder scan keeps its lines for `parse_update_dirs` instead.
     remote_parser: Option<cvsdesk::remote::Parser>,
     /// Names the parser found that the list has not taken yet.
     remote_pending: Vec<cvsdesk::remote::Found>,
@@ -238,8 +238,8 @@ pub(crate) struct App {
     remote_last_merge: Instant,
     /// Direct repository names found so far, for the progress label.
     remote_found: usize,
-    /// Set by Refresh server list: after the files are read, walk the subtree once to find
-    /// folders that are new on the server.
+    /// Set by Refresh server list: after the files are read, list the direct subfolders
+    /// again to find folders that are new on the server.
     remote_folders_after: bool,
     /// The last complete or partial listing for each folder, kept for this run and the
     /// next ones. A `Cache` loaded from disk starts with the last week's names.

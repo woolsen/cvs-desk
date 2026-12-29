@@ -1,8 +1,9 @@
 //! `cvs release`: give up a working copy, and say so in the repository's history.
 //!
-//! The reference asks a child `cvs update -n` what is still altered, prints that report, and
-//! only then asks whether to go on (`release.c:124-244`). This client runs the same dry-run
-//! update through its own `update` command, on its own connection. The report is therefore
+//! The reference asks a child `cvs -n update` what is still altered, prints that report,
+//! and only then asks whether to go on (`release.c:124-244`). This client runs the same
+//! dry-run update through its own `update` command, on its own connection. The report is
+//! therefore
 //! the reference's: the server compares the contents of a file whose timestamp moved against
 //! the repository revision (`No_Difference`), so a file that was only touched is not
 //! "altered"; `U`/`P` name files the repository has moved past; `?` honours `.cvsignore`;
@@ -232,12 +233,15 @@ fn scan_folder(
     // `-n` and `-q`, while `-Q` never gets here (it skips the report entirely).
     let mut scan_root = root.clone();
     scan_root.options.quiet = scan_root.options.quiet.max(1);
+    // The reference's child is `cvs -n -q update` (`release.c:135-146`): the global
+    // no-execute switch and `-q`, while `-Q` never gets here (it skips the report entirely).
+    scan_root.options.no_execute = true;
     let (result, altered, conflict) = {
         let mut counter = CountingSink::new(sink);
         let result = update::run(
             folder,
             scan_root,
-            &["-n".to_string()],
+            &[],
             root.options.readonly,
             cancel,
             &mut counter,
@@ -398,7 +402,8 @@ fn report_local(folder: &Path, sink: &mut dyn Sink) -> Result<usize> {
     Ok(altered)
 }
 
-/// The letter `update -n` would print for one entry, as far as the working copy alone shows.
+/// The letter `cvs -n update` would print for one entry, as far as the working copy alone
+/// shows.
 ///
 /// `U` needs the repository's revision, so a dry run cannot print it. `M` prefers a content
 /// comparison when `CVS/Base` holds a copy; only a file without a base falls back to the

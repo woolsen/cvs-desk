@@ -87,9 +87,9 @@ The reference used for protocol comparisons is **CVSNT 1.11.1.3 build 57k**.
   and its replies are decoded back to text, so the console and the desktop program still see
   Chinese file names. `CVSDESK_TRACE=1` prints the server's capability list and the hex of
   each `Entry`/`Directory` request on stderr.
-- `update -n` is accepted as an alias for the global `-n` (CVSNT's own `update` rejects it,
-  but the desktop program's Query Update asks for it). It reports and changes nothing, and
-  exits 1 when there is something to do, as `cvs -n update` does.
+- `cvs -n update` follows the reference: `-n` is a global switch before the command. As an
+  extension `update -n` is also accepted (CVSNT's own `update` rejects it). It reports and
+  changes nothing, and exits 1 when there is something to do, as `cvs -n update` does.
 
 ## Live checks
 
@@ -111,12 +111,13 @@ cargo test --test real_folder -- --ignored          # a real working copy, read-
 
 - The window calls `engine::run` in this process; it never starts another `cvs` program.
   Roots this client refuses, such as `:sspi:` and `:local:`, are reported as unsupported.
-- The server file list (`rlog -R -l`, or `rlog -R` for Refresh) runs on its own worker
-  through the same engine, so it neither takes the one command slot nor prints into the
-  console.
+- The server file list (`rlog -R -l`) and the direct-subfolder list (`cvs -n update -d` in a
+  throwaway probe working folder) run on their own workers through the same engine, so they
+  neither take the one command slot nor print into the console.
 - The `P_UseAltCvs` and `P_WhichCvs` settings are not read or written; there is no external
   cvs option in the window.
-- `update -n` works with this client, so Query Update needs no change.
+- `cvs -n update` works with the reference's global syntax, so Query Update puts `-n` before
+  the command; `update -n` remains accepted as an extension.
 - `-P` is passed after `update` or `checkout`, where the client accepts it; it is not a
   global option.
 - Interactive questions go through the sink. The command-line sink reads the terminal; the

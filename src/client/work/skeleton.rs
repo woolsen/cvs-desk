@@ -83,6 +83,29 @@ pub fn ensure_child(parent: &Path, name: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Write a throwaway working folder that stands for `source` when asking the server for
+/// its direct subfolders. It copies the source's `CVS/Root`, `CVS/Repository` and sticky
+/// `CVS/Tag`, and writes an empty `CVS/Entries` so the server reports every child folder
+/// and does not walk into any local folder of the real working copy.
+pub fn write_probe(source: &Path, target: &Path) -> Result<()> {
+    let source_cvs = source.join("CVS");
+    let root = std::fs::read(source_cvs.join("Root"))
+        .map_err(|_| Error::new("CVS/Root is missing or unreadable"))?;
+    let repository = std::fs::read(source_cvs.join("Repository"))
+        .map_err(|_| Error::new("CVS/Repository is missing or unreadable"))?;
+    let tag = std::fs::read(source_cvs.join("Tag")).ok();
+    let encoding = codec::for_dir(source);
+    let target_cvs = target.join("CVS");
+    std::fs::create_dir_all(&target_cvs)?;
+    std::fs::write(target_cvs.join("Root"), root)?;
+    std::fs::write(target_cvs.join("Repository"), repository)?;
+    Entries::default().write(target, encoding)?;
+    if let Some(tag) = tag {
+        std::fs::write(target_cvs.join("Tag"), tag)?;
+    }
+    Ok(())
+}
+
 fn write_line(path: &Path, text: &str, encoding: Codec) -> Result<()> {
     let mut bytes = encoding.encode(text)?;
     bytes.extend_from_slice(codec::newline().as_bytes());
@@ -225,6 +248,44 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&parent).ok();
+    }
+
+    #[test]
+    fn a_probe_folder_copies_the_control_files_and_starts_with_no_entries() {
+        let source = scratch("probe-source");
+        std::fs::write(
+            source.join("CVS").join("Root"),
+            b":pserver:ann@host:/repo\n",
+        )
+        .unwrap();
+        let mut repository = Codec::Gbk.encode("模块").unwrap();
+        repository.extend_from_slice(b"\r\n");
+        std::fs::write(source.join("CVS").join("Repository"), &repository).unwrap();
+        std::fs::write(source.join("CVS").join("Tag"), b"TBRANCH\n").unwrap();
+        let target = scratch("probe-target");
+
+        super::write_probe(&source, &target).unwrap();
+
+        assert_eq!(
+            std::fs::read(target.join("CVS").join("Root")).unwrap(),
+            b":pserver:ann@host:/repo\n"
+        );
+        assert_eq!(
+            std::fs::read(target.join("CVS").join("Repository")).unwrap(),
+            repository,
+            "the repository encoding is kept as written"
+        );
+        assert_eq!(
+            std::fs::read(target.join("CVS").join("Tag")).unwrap(),
+            b"TBRANCH\n"
+        );
+        assert!(
+            Entries::read(&target).unwrap().lines.is_empty(),
+            "the probe folder must not claim any local files"
+        );
+
+        std::fs::remove_dir_all(&source).ok();
+        std::fs::remove_dir_all(&target).ok();
     }
 
     #[test]

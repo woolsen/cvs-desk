@@ -29,8 +29,9 @@ where it stops.
 
 ## Differences from the reference
 
-- `update -n` is accepted as an alias for the global `-n`, because the desktop program's Query
-  Update asks for it. It reports and changes nothing, and exits 1 when there is something to do.
+- `cvs -n update` is the canonical form and what the desktop program uses. As an extension,
+  `update -n` is also accepted (CVSNT's own `update` rejects it). It reports and changes
+  nothing, and exits 1 when there is something to do.
 - `Rcs-diff` is not advertised, so the server sends whole files. `Patched` updates are applied
   without an external `patch` program.
 - `:pserver:` passwords are scrambled the way CVS scrambles them, and `cvs login` stores the

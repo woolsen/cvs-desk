@@ -55,10 +55,9 @@ impl Listing {
 /// Everything one `rlog` read told us about a folder and the folders below it.
 ///
 /// A visit reads one folder's files (`-l`), so `folders` is normally empty and `listing`
-/// carries the revision details. A folder-discovery read leaves `-l` out: it walks the
-/// whole subtree and prints a `Logging` line for every folder, and the parser splits the
-/// reply into the requested folder and its children. That read asks for names only, so
-/// the listings it produces have no [`FileDetail`]s.
+/// carries the revision details. The parser also accepts a reply that walked folders below
+/// the request (the older subtree read) and splits it into the requested folder and its
+/// children; that read asks for names only, so its listings have no [`FileDetail`]s.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     /// The requested folder itself.
@@ -387,6 +386,33 @@ fn usable_path(parts: &[&str], is_dir: bool) -> bool {
     // A dot name is hidden from the folder that holds it; a folder named with a dot is
     // still a folder, the same way the list has always treated the two.
     !(!is_dir && parts.last().is_some_and(|name| name.starts_with('.')))
+}
+
+/// The direct subfolder names the server reported in a `cvs -n update -d` reply.
+///
+/// The dry-run update runs in an empty probe folder for the open repository folder, so
+/// every `New directory` line names a direct child of that folder. Other reply lines are
+/// file updates or diagnostics and are ignored; nested paths are ignored here and found
+/// when their own folder is opened.
+pub fn parse_update_dirs(lines: &[String]) -> Vec<String> {
+    let mut dirs = BTreeSet::new();
+    for raw in lines {
+        let line = raw.trim_end_matches('\r').trim();
+        let Some((_, rest)) = line.split_once("New directory `") else {
+            continue;
+        };
+        let Some(name) = rest.strip_suffix("' -- ignored") else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+            continue;
+        }
+        if usable_path(&[name], true) {
+            dirs.insert(name.to_string());
+        }
+    }
+    dirs.into_iter().collect()
 }
 
 /// Read the output of `cvs rlog` for `requested`.
@@ -948,5 +974,31 @@ mod tests {
         assert_eq!(rows[1].state, State::Remote);
         assert!(rows[2].is_dir);
         assert_eq!(rows[2].origin, Origin::Remote);
+    }
+
+    #[test]
+    fn update_dry_run_lines_name_the_direct_subfolders() {
+        let lines = vec![
+            "U CRM下一代.txt".to_string(),
+            "cvs update: Updating .".to_string(),
+            "cvs update: New directory `Controlled' -- ignored".to_string(),
+            "cvs update: New directory `Develop' -- ignored".to_string(),
+            "New directory `营销中心' -- ignored".to_string(),
+            "cvs update: New directory `Controlled/sub' -- ignored".to_string(),
+            "cvs update: New directory `CVS' -- ignored".to_string(),
+            "cvs update: New directory `Attic' -- ignored".to_string(),
+            "cvs update: New directory `Controlled' -- ignored".to_string(),
+            "cvs update: warning: old.txt was lost".to_string(),
+        ];
+
+        assert_eq!(
+            parse_update_dirs(&lines),
+            vec![
+                "Controlled".to_string(),
+                "Develop".to_string(),
+                "营销中心".to_string()
+            ],
+            "only unique direct folder names are kept"
+        );
     }
 }
