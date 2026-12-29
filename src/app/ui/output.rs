@@ -243,7 +243,7 @@ impl App {
 
     pub(super) fn output_text(&self) -> String {
         let lang = self.lang;
-        match self.output {
+        let text = match self.output {
             OutputKind::Console => self.runner.lines.join("\n"),
             _ => {
                 if self.runner.running && self.running_kind == Some(self.output) {
@@ -277,8 +277,40 @@ impl App {
                     }
                 }
             }
+        };
+        if text.contains('\t') {
+            expand_tabs(&text)
+        } else {
+            text
         }
     }
+}
+
+/// Replace each tab with the spaces up to the next eight-column stop, as a terminal does.
+/// Columns are counted by display width so wide characters (Chinese, for example) line up
+/// with the monospace grid instead of counting as one column each.
+fn expand_tabs(text: &str) -> String {
+    const TAB_WIDTH: usize = 8;
+    let mut expanded = String::with_capacity(text.len());
+    let mut column = 0;
+    for ch in text.chars() {
+        match ch {
+            '\t' => {
+                let spaces = TAB_WIDTH - column % TAB_WIDTH;
+                expanded.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
+            }
+            '\n' | '\r' => {
+                expanded.push(ch);
+                column = 0;
+            }
+            _ => {
+                expanded.push(ch);
+                column += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            }
+        }
+    }
+    expanded
 }
 
 /// What the output pane remembers as its copyable selection after a frame. While the text
@@ -691,6 +723,36 @@ mod tests {
         assert!(
             labels.iter().any(|label| label == "Copy all"),
             "the annotate text can still be copied: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn status_output_expands_tabs_to_eight_column_stops() {
+        let mut app = app_with_rows(Vec::new());
+        app.output = crate::app::OutputKind::Status;
+        app.pane_output.insert(
+            crate::app::OutputKind::Status,
+            vec![
+                "File: SHELL文件.txt  \tStatus: Up-to-date".into(),
+                "   Working revision:\t1.1".into(),
+                "   Repository revision:\t1.1\t/srv/cvs/project/sample/SHELL文件.txt,v".into(),
+                "   Sticky Tag:\t\t(none)".into(),
+                "   Sticky Date:\t\t(none)".into(),
+                "   Sticky Options:\t(none)".into(),
+            ],
+        );
+
+        assert_eq!(
+            app.output_text(),
+            [
+                "File: SHELL文件.txt     Status: Up-to-date",
+                "   Working revision:    1.1",
+                "   Repository revision: 1.1     /srv/cvs/project/sample/SHELL文件.txt,v",
+                "   Sticky Tag:          (none)",
+                "   Sticky Date:         (none)",
+                "   Sticky Options:      (none)",
+            ]
+            .join("\n")
         );
     }
 
