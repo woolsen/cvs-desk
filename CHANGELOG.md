@@ -6,12 +6,35 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- English and Simplified Chinese interface. A first start follows the Windows display language;
+  a language chosen in Preferences is remembered and applied at once.
+- Action results appear in a message bar above the status bar, with an icon and colour for
+  success, information, warning or error, a close button, and **View console** for command
+  failures. Dialog validation errors are shown inside the dialog instead of the status bar.
+- Clicking the blank part of the file list or pressing Esc clears the selection.
+
 ### Changed
 
 - A folder's repository listing no longer walks the module's whole subtree with `rlog -R`.
   Direct subfolders are read with a `cvs -n update -d` preview in a throwaway probe folder, so
   large modules open quickly; each folder's names are still cached for reuse. The status bar
   now names file reading and subfolder reading separately, and Stop cancels a folder scan.
+- **Update All (Including New Folders)** updates the selected local items, or the current
+  folder and its subfolders when nothing is selected. Previously it ignored the selection.
+- The bundled client puts the preview switch before the command as the reference does,
+  `cvs -n update`; `cvs update -n` remains accepted as an extension. `cvs release` uses the
+  same global form for its check.
+
+### Fixed
+
+- A subfolder created while checking out a module whose path has several segments keeps its
+  whole repository path in `CVS/Repository`; it used to be shortened.
+- Status output expands tab characters to eight-column stops, so columns line up.
+- A status query with no files to report says so instead of leaving the pane empty.
 
 ## [0.1.3] - 2026-12-02
 
@@ -154,7 +177,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 - GBK and UTF-8 control-file decoding, so Chinese file names work.
 - A generated sample working copy for use without a server.
 
-[Unreleased]: https://github.com/woolsen/cvs-desk/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/woolsen/cvs-desk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/woolsen/cvs-desk/releases/tag/v0.2.0
 [0.1.3]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.3
 [0.1.2]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.2
 [0.1.1]: https://github.com/woolsen/cvs-desk/releases/tag/v0.1.1
