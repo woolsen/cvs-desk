@@ -37,6 +37,7 @@ pub(super) enum Dialog {
     Preferences {
         tab: usize,
         draft: Box<Prefs>,
+        language: crate::app::i18n::Language,
     },
     CommandLine {
         text: String,
@@ -91,6 +92,7 @@ impl App {
         let photographing = self.taking_shot();
         let raise_windows = !photographing;
         let busy = self.runner.running;
+        let lang = self.lang;
         let has_cvs = self.has_cvs;
         let base = self.dir.clone();
         let action = {
@@ -99,7 +101,7 @@ impl App {
             };
             match d {
                 Dialog::Checkout(state) => {
-                    checkout::show(ctx, state.as_mut(), &base, has_cvs, busy)
+                    checkout::show(ctx, state.as_mut(), &base, has_cvs, busy, lang)
                 }
                 Dialog::Import {
                     vendor,
@@ -115,21 +117,36 @@ impl App {
                     module,
                     connection,
                     &self.prefs,
+                    lang,
                 ),
-                Dialog::Tags(state) => tags::show(ctx, state, busy, has_cvs),
-                Dialog::Commit { text, force } => commit::show(ctx, text, force, &sel_names),
-                Dialog::Credentials(state) => credentials::show(ctx, state, busy),
-                Dialog::Preferences { tab, draft } => preferences::show(ctx, tab, draft),
-                Dialog::CommandLine { text } => command_line::show(ctx, text, &cvsroot),
-                Dialog::History(state) => {
-                    history::show(ctx, state, &history_globals, raise_windows, photographing)
-                }
-                Dialog::Diff(state) => {
-                    history::show_diff(ctx, state, &history_globals, raise_windows, photographing)
-                }
-                Dialog::About => about::show(ctx),
+                Dialog::Tags(state) => tags::show(ctx, state, busy, has_cvs, lang),
+                Dialog::Commit { text, force } => commit::show(ctx, text, force, &sel_names, lang),
+                Dialog::Credentials(state) => credentials::show(ctx, state, busy, lang),
+                Dialog::Preferences {
+                    tab,
+                    draft,
+                    language,
+                } => preferences::show(ctx, tab, draft, language),
+                Dialog::CommandLine { text } => command_line::show(ctx, text, &cvsroot, lang),
+                Dialog::History(state) => history::show(
+                    ctx,
+                    state,
+                    &history_globals,
+                    raise_windows,
+                    photographing,
+                    lang,
+                ),
+                Dialog::Diff(state) => history::show_diff(
+                    ctx,
+                    state,
+                    &history_globals,
+                    raise_windows,
+                    photographing,
+                    lang,
+                ),
+                Dialog::About => about::show(ctx, lang),
                 Dialog::Update => match self.update.as_ref() {
-                    Some(job) => update::show(ctx, job),
+                    Some(job) => update::show(ctx, job, lang),
                     None => Some(DialogAction::Close),
                 },
                 Dialog::Confirm {
@@ -138,7 +155,7 @@ impl App {
                     confirm_label,
                     names,
                     ..
-                } => confirm::show(ctx, title, message, confirm_label, names),
+                } => confirm::show(ctx, title, message, confirm_label, names, lang),
             }
         };
         if let Some(a) = action {

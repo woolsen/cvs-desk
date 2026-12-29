@@ -6,6 +6,7 @@ use std::path::Path;
 use cvsdesk::entries::{self, Origin, Row, State};
 use cvsdesk::prefs::{ViewScope, ViewState};
 
+use crate::app::i18n::{tr, trf, Language};
 use crate::app::{App, RemoteState};
 
 /// A named task view. Each preset is a complete set of filter switches, so selecting
@@ -22,15 +23,15 @@ pub(super) enum FilterPreset {
 }
 
 impl FilterPreset {
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self, lang: Language) -> &'static str {
         match self {
-            Self::WorkingCopy => "Local",
-            Self::MyChanges => "My changes",
-            Self::NeedsAttention => "Needs attention",
-            Self::NotCheckedOut => "On server",
-            Self::Untracked => "Untracked",
-            Self::AllNames => "All names",
-            Self::Custom => "Custom",
+            Self::WorkingCopy => tr(lang, "Local", "本地"),
+            Self::MyChanges => tr(lang, "My changes", "我的修改"),
+            Self::NeedsAttention => tr(lang, "Needs attention", "需要处理"),
+            Self::NotCheckedOut => tr(lang, "On server", "位于服务器"),
+            Self::Untracked => tr(lang, "Untracked", "未跟踪"),
+            Self::AllNames => tr(lang, "All names", "所有名称"),
+            Self::Custom => tr(lang, "Custom", "自定义"),
         }
     }
 }
@@ -222,30 +223,36 @@ impl Filters {
 
     /// Is the state's box ticked at all, whether or not "hide" keeps its rows out of the list?
     /// Used by the Show menu to say which states the list is filtering on.
-    pub(super) fn filtering(&self) -> Vec<&'static str> {
+    pub(super) fn filtering(&self, lang: Language) -> Vec<&'static str> {
         let mut hidden = Vec::new();
-        for (state, name) in [
-            (State::Unchanged, "up-to-date"),
-            (State::Modified, "modified"),
-            (State::Added, "added"),
-            (State::Removed, "removed"),
-            (State::Conflict, "conflicts"),
+        for state in [
+            State::Unchanged,
+            State::Modified,
+            State::Added,
+            State::Removed,
+            State::Conflict,
         ] {
             if !self.enabled(state) {
-                hidden.push(name);
+                hidden.push(match state {
+                    State::Unchanged => tr(lang, "up-to-date", "已是最新"),
+                    State::Modified => tr(lang, "modified", "已修改"),
+                    State::Added => tr(lang, "added", "已添加"),
+                    State::Removed => tr(lang, "removed", "已移除"),
+                    _ => tr(lang, "conflicts", "冲突"),
+                });
             }
         }
         if !self.unknown || self.hide_unknown {
-            hidden.push("untracked");
+            hidden.push(tr(lang, "untracked", "未跟踪"));
         }
         if !self.missing || self.hide_missing {
-            hidden.push("missing locally");
+            hidden.push(tr(lang, "missing locally", "本地缺失"));
         }
         if !self.folders {
-            hidden.push("sub-folders");
+            hidden.push(tr(lang, "sub-folders", "子文件夹"));
         }
         if self.scope == ViewScope::NotCheckedOut {
-            hidden.push("local (scope)");
+            hidden.push(tr(lang, "local (scope)", "本地（视图范围）"));
         }
         hidden
     }
@@ -345,13 +352,13 @@ pub(super) enum SortKey {
 impl SortKey {
     /// The wording the Sort by menu uses. The list's heading for Date says "Recorded";
     /// the menu spells out that it means the recorded time.
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self, lang: Language) -> &'static str {
         match self {
-            SortKey::Name => "Name",
-            SortKey::State => "State",
-            SortKey::Revision => "Revision",
-            SortKey::Tag => "Sticky tag",
-            SortKey::Date => "Recorded time",
+            SortKey::Name => tr(lang, "Name", "名称"),
+            SortKey::State => tr(lang, "State", "状态"),
+            SortKey::Revision => tr(lang, "Revision", "修订版本"),
+            SortKey::Tag => tr(lang, "Sticky tag", "粘性标签"),
+            SortKey::Date => tr(lang, "Recorded time", "记录时间"),
         }
     }
 
@@ -479,17 +486,34 @@ impl App {
 
     /// What the status bar and the scope bar may say about the repository side.
     /// A listing that is not ready must never be reported as zero.
-    pub(super) fn remote_status_label(&self) -> String {
+    pub(super) fn remote_status_label(&self, lang: Language) -> String {
         let (_, remote) = self.scope_counts();
         match self.remote_state {
-            RemoteState::Off => "Server names not loaded".to_string(),
-            RemoteState::Loading if self.remote_found > 0 => {
-                format!("Checking server… {} found", self.remote_found)
+            RemoteState::Off => {
+                tr(lang, "Server names not loaded", "尚未加载服务器名称").to_string()
             }
-            RemoteState::Loading => "Checking server…".to_string(),
-            RemoteState::Ready => format!("{remote} on server"),
-            RemoteState::Stopped => format!("{remote} on server (partial)"),
-            RemoteState::Failed => "Server list unavailable".to_string(),
+            RemoteState::Loading if self.remote_found > 0 => trf!(
+                lang,
+                "Checking server… {found} found",
+                "正在检查服务器…已找到 {found} 项",
+                found = self.remote_found
+            ),
+            RemoteState::Loading => tr(lang, "Checking server…", "正在检查服务器…").to_string(),
+            RemoteState::Ready => trf!(
+                lang,
+                "{remote} on server",
+                "服务器上有 {remote} 项",
+                remote = remote
+            ),
+            RemoteState::Stopped => trf!(
+                lang,
+                "{remote} on server (partial)",
+                "服务器上有 {remote} 项（部分）",
+                remote = remote
+            ),
+            RemoteState::Failed => {
+                tr(lang, "Server list unavailable", "服务器列表不可用").to_string()
+            }
         }
     }
 

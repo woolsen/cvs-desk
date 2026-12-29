@@ -12,6 +12,7 @@ use super::connection;
 use super::connection::ConnectionForm;
 use super::repository;
 use super::{Dialog, DialogAction};
+use crate::app::i18n::{tr, trf, Language, Notice};
 use crate::app::{App, LoginPurpose, OutputKind};
 
 /// The fields the Checkout window keeps between frames.
@@ -159,11 +160,19 @@ enum CheckoutTargetError {
 }
 
 impl CheckoutTargetError {
-    fn message(self) -> &'static str {
+    fn message(self, lang: Language) -> &'static str {
         match self {
-            Self::NoModule => "Enter a module to check out.",
-            Self::CurrentFolder => "Choose a folder other than the one the window shows.",
-            Self::NoFolderName => "Choose a folder with a name under a drive or folder.",
+            Self::NoModule => tr(lang, "Enter a module to check out.", "请输入要检出的模块。"),
+            Self::CurrentFolder => tr(
+                lang,
+                "Choose a folder other than the one the window shows.",
+                "请选择当前窗口所显示文件夹之外的其他文件夹。",
+            ),
+            Self::NoFolderName => tr(
+                lang,
+                "Choose a folder with a name under a drive or folder.",
+                "请选择位于驱动器或文件夹下且具有名称的文件夹。",
+            ),
         }
     }
 }
@@ -188,6 +197,7 @@ pub(super) fn show(
     base: &Path,
     has_cvs: bool,
     busy: bool,
+    lang: Language,
 ) -> Option<DialogAction> {
     let base = state.base.clone().unwrap_or_else(|| base.to_path_buf());
     let has_cvs = state.base_has_cvs.unwrap_or(has_cvs);
@@ -203,28 +213,46 @@ pub(super) fn show(
     );
     let mut open = true;
     let mut action = None;
-    egui::Window::new("Checkout")
+    egui::Window::new(tr(lang, "Checkout", "检出"))
         .open(&mut open)
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(false)
         .default_width(640.0)
         .show(ctx, |ui| {
-            repository::show(ui, &mut state.connection, Some(&mut state.password));
+            repository::show(
+                ui,
+                &mut state.connection,
+                Some(&mut state.password),
+                lang,
+            );
             ui.separator();
-            ui.label("Checkout a module into a folder.");
-            let connection_problem = connection_problem(state, has_cvs);
+            ui.label(tr(
+                lang,
+                "Checkout a module into a folder.",
+                "将模块检出到文件夹。",
+            ));
+            let connection_problem = connection_problem(state, has_cvs, lang);
             ui.horizontal(|ui| {
-                ui.label("Module:");
+                ui.label(tr(lang, "Module:", "模块："));
                 ui.add(egui::TextEdit::singleline(&mut state.module).desired_width(220.0));
                 let can_list = !busy && connection_problem.is_none();
                 let list = ui
-                    .add_enabled(can_list, egui::Button::new("List modules"))
-                    .on_hover_text(
+                    .add_enabled(
+                        can_list,
+                        egui::Button::new(tr(lang, "List modules", "列出模块")),
+                    )
+                    .on_hover_text(tr(
+                        lang,
                         "Ask the server for its modules file; the reply appears in the Console",
-                    );
+                        "向服务器请求其 modules 文件；回复会显示在控制台中",
+                    ));
                 let list = if busy {
-                    list.on_disabled_hover_text("cvs is already running")
+                    list.on_disabled_hover_text(tr(
+                        lang,
+                        "cvs is already running",
+                        "cvs 已在运行",
+                    ))
                 } else if let Some(problem) = &connection_problem {
                     list.on_disabled_hover_text(problem)
                 } else {
@@ -235,33 +263,52 @@ pub(super) fn show(
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Tag / branch:");
+                ui.label(tr(lang, "Tag / branch:", "标签 / 分支："));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.tag)
-                        .hint_text("Empty: HEAD")
+                        .hint_text(tr(lang, "Empty: HEAD", "留空：HEAD"))
                         .desired_width(220.0),
                 );
             });
             ui.horizontal(|ui| {
-                ui.label("Folder:");
+                ui.label(tr(lang, "Folder:", "文件夹："));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.folder)
-                        .hint_text("Empty: the module name under this folder")
+                        .hint_text(tr(
+                            lang,
+                            "Empty: the module name under this folder",
+                            "留空：在此文件夹下使用模块名",
+                        ))
                         .desired_width(300.0),
                 );
                 let can_pick = module_leaf(&state.module).is_some();
-                let pick = ui.add_enabled(can_pick, egui::Button::new("Choose parent…"));
+                let pick = ui.add_enabled(
+                    can_pick,
+                    egui::Button::new(tr(lang, "Choose parent…", "选择上级文件夹…")),
+                );
                 let pick = if can_pick {
                     pick
                 } else {
-                    pick.on_disabled_hover_text("Type the module first")
+                    pick.on_disabled_hover_text(tr(
+                        lang,
+                        "Type the module first",
+                        "请先输入模块名",
+                    ))
                 };
                 if pick
-                    .on_hover_text("Pick the parent folder; the module name is added to it")
+                    .on_hover_text(tr(
+                        lang,
+                        "Pick the parent folder; the module name is added to it",
+                        "选择上级文件夹；模块名会追加到其下",
+                    ))
                     .clicked()
                 {
                     if let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Parent folder for the checkout")
+                        .set_title(tr(
+                            lang,
+                            "Parent folder for the checkout",
+                            "检出的上级文件夹",
+                        ))
                         .pick_folder()
                     {
                         let name = module_leaf(&state.module).unwrap_or_default();
@@ -270,16 +317,23 @@ pub(super) fn show(
                 }
             });
             ui.label(
-                egui::RichText::new(
-                    "The folder may be absolute or relative to this one, and is created \
-                     if it is not there yet.",
-                )
+                egui::RichText::new(tr(
+                    lang,
+                    "The folder may be absolute or relative to this one, and is created if it is not there yet.",
+                    "文件夹可以是绝对路径，也可以相对于当前文件夹；如果不存在会自动创建。",
+                ))
                 .small()
                 .weak(),
             );
             match checkout_target(&base, &state.module, &state.folder) {
                 Ok(target) => {
-                    let mut line = format!("Will write: {}", target.dir.display());
+                    let path = target.dir.display().to_string();
+                    let mut line = trf!(
+                        lang,
+                        "Will write: {path}",
+                        "将写入：{path}",
+                        path = path
+                    );
                     match destination_check(
                         &target.dir,
                         state.retry.as_ref(),
@@ -288,22 +342,44 @@ pub(super) fn show(
                         &state.module,
                     ) {
                         DestinationCheck::RefuseWorkingCopy => {
-                            line.push_str(" — already a CVS working copy");
+                            line.push_str(tr(
+                                lang,
+                                " — already a CVS working copy",
+                                "——已经是 CVS 工作副本",
+                            ));
                         }
-                        DestinationCheck::RefuseFile => line.push_str(" — a file is in the way"),
+                        DestinationCheck::RefuseFile => line.push_str(tr(
+                            lang,
+                            " — a file is in the way",
+                            "——目标位置已有同名文件",
+                        )),
                         DestinationCheck::RefuseMetadata => {
-                            line.push_str(" — a CVS metadata entry");
+                            line.push_str(tr(
+                                lang,
+                                " — a CVS metadata entry",
+                                "——这是 CVS 元数据条目",
+                            ));
                         }
-                        DestinationCheck::Confirm => line.push_str(" — not empty"),
+                        DestinationCheck::Confirm => {
+                            line.push_str(tr(lang, " — not empty", "——文件夹非空"));
+                        }
                         DestinationCheck::Ready => {}
                     }
                     if has_cvs && target.dir.starts_with(&base) && target.dir != base {
-                        line.push_str(" — inside the working copy on screen");
+                        line.push_str(tr(
+                            lang,
+                            " — inside the working copy on screen",
+                            "——位于当前显示的工作副本内",
+                        ));
                     }
                     ui.label(egui::RichText::new(line).small().weak());
                 }
                 Err(error) => {
-                    ui.label(egui::RichText::new(error.message()).small().weak());
+                    ui.label(
+                        egui::RichText::new(error.message(lang))
+                            .small()
+                            .weak(),
+                    );
                 }
             }
             if !state.warning.is_empty() {
@@ -315,24 +391,35 @@ pub(super) fn show(
             if busy {
                 ui.colored_label(
                     egui::Color32::from_rgb(180, 80, 0),
-                    egui::RichText::new("cvs is already running; wait for it to finish.").small(),
+                    egui::RichText::new(tr(
+                        lang,
+                        "cvs is already running; wait for it to finish.",
+                        "cvs 已在运行；请等待其完成。",
+                    ))
+                    .small(),
                 );
             }
-            ui.checkbox(&mut state.readonly, "Check out read-only");
+            ui.checkbox(
+                &mut state.readonly,
+                tr(lang, "Check out read-only", "以只读方式检出"),
+            );
             ui.separator();
             ui.horizontal(|ui| {
                 let disabled = if busy {
-                    Some("cvs is already running")
+                    Some(tr(lang, "cvs is already running", "cvs 已在运行"))
                 } else if module_leaf(&state.module).is_none() {
-                    Some("Enter a module")
+                    Some(tr(lang, "Enter a module", "请输入模块"))
                 } else if let Some(problem) = &connection_problem {
                     Some(problem.as_str())
                 } else {
                     checkout_target(&base, &state.module, &state.folder)
                         .err()
-                        .map(CheckoutTargetError::message)
+                        .map(|error| error.message(lang))
                 };
-                let button = ui.add_enabled(disabled.is_none(), egui::Button::new("Checkout"));
+                let button = ui.add_enabled(
+                    disabled.is_none(),
+                    egui::Button::new(tr(lang, "Checkout", "检出")),
+                );
                 let button = match disabled {
                     Some(reason) => button.on_disabled_hover_text(reason),
                     None => button,
@@ -340,9 +427,17 @@ pub(super) fn show(
                 if button.clicked() {
                     action = Some(DialogAction::Checkout);
                 }
-                let cancel = ui.button(if busy { "Close" } else { "Cancel" });
+                let cancel = ui.button(if busy {
+                    tr(lang, "Close", "关闭")
+                } else {
+                    tr(lang, "Cancel", "取消")
+                });
                 let cancel = if busy {
-                    cancel.on_hover_text("Close this window; the running command continues")
+                    cancel.on_hover_text(tr(
+                        lang,
+                        "Close this window; the running command continues",
+                        "关闭此窗口；正在运行的命令会继续执行",
+                    ))
                 } else {
                     cancel
                 };
@@ -522,9 +617,9 @@ fn is_empty_dir(path: &Path) -> bool {
 
 /// What the connection still needs, or why the window cannot run it. An empty form may
 /// use the working copy on screen, which is what Checkout and Import opened with.
-fn connection_problem(state: &CheckoutDialog, has_cvs: bool) -> Option<String> {
+fn connection_problem(state: &CheckoutDialog, has_cvs: bool, lang: Language) -> Option<String> {
     if !state.connection.is_empty() {
-        return state.connection.problem();
+        return state.connection.problem_for(lang);
     }
     let pinned = state
         .base_root
@@ -533,7 +628,14 @@ fn connection_problem(state: &CheckoutDialog, has_cvs: bool) -> Option<String> {
     if has_cvs || pinned {
         None
     } else {
-        Some("Enter a repository, or open a CVS working copy.".to_string())
+        Some(
+            tr(
+                lang,
+                "Enter a repository, or open a CVS working copy.",
+                "请输入仓库连接信息，或打开一个 CVS 工作副本。",
+            )
+            .to_string(),
+        )
     }
 }
 
@@ -558,6 +660,7 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         return None;
     };
     let mut state = *state;
+    let lang = app.lang;
     let base = state.base.clone().unwrap_or_else(|| app.dir.clone());
     let base_has_cvs = state.base_has_cvs.unwrap_or(app.has_cvs);
     let base_root = state
@@ -565,7 +668,12 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         .clone()
         .unwrap_or_else(|| cvsdesk::entries::clean_root(&app.root));
     if app.runner.running {
-        state.warning = "cvs is already running; wait for it to finish.".into();
+        state.warning = tr(
+            lang,
+            "cvs is already running; wait for it to finish.",
+            "cvs 已在运行；请等待其完成。",
+        )
+        .into();
         return Some(Dialog::Checkout(Box::new(state)));
     }
     let root_text = match effective_root(app, &state) {
@@ -573,10 +681,20 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         None => {
             state.warning =
                 if state.connection.is_empty() && base_has_cvs && base_root.trim().is_empty() {
-                    "This working copy has no CVS/Root. Enter a repository connection.".into()
+                    tr(
+                        lang,
+                        "This working copy has no CVS/Root. Enter a repository connection.",
+                        "此工作副本没有 CVS/Root。请输入仓库连接信息。",
+                    )
+                    .into()
                 } else {
-                    state.connection.problem().unwrap_or_else(|| {
-                        "Enter a repository, or open a CVS working copy.".to_string()
+                    state.connection.problem_for(lang).unwrap_or_else(|| {
+                        tr(
+                            lang,
+                            "Enter a repository, or open a CVS working copy.",
+                            "请输入仓库连接信息，或打开一个 CVS 工作副本。",
+                        )
+                        .to_string()
                     })
                 };
             return Some(Dialog::Checkout(Box::new(state)));
@@ -591,7 +709,7 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
     let target = match checkout_target(&base, &state.module, &state.folder) {
         Ok(target) => target,
         Err(error) => {
-            state.warning = error.message().into();
+            state.warning = error.message(lang).into();
             return Some(Dialog::Checkout(Box::new(state)));
         }
     };
@@ -603,23 +721,29 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         &state.module,
     ) {
         DestinationCheck::RefuseFile => {
-            state.warning = format!(
-                "{} is a file, not a folder. Choose another target.",
-                target.dir.display()
+            state.warning = trf!(
+                lang,
+                "“{path}” is a file, not a folder. Choose another target.",
+                "“{path}”是文件，不是文件夹。请选择其他目标。",
+                path = target.dir.display()
             );
             return Some(Dialog::Checkout(Box::new(state)));
         }
         DestinationCheck::RefuseMetadata => {
-            state.warning = format!(
-                "{} is, or contains, a CVS metadata entry. Choose another folder.",
-                target.dir.display()
+            state.warning = trf!(
+                lang,
+                "“{path}” is, or contains, a CVS metadata entry. Choose another folder.",
+                "“{path}”本身是 CVS 元数据条目或包含此类条目。请选择其他文件夹。",
+                path = target.dir.display()
             );
             return Some(Dialog::Checkout(Box::new(state)));
         }
         DestinationCheck::RefuseWorkingCopy => {
-            state.warning = format!(
-                "{} is already a CVS working copy. Choose another folder, or open it instead.",
-                target.dir.display()
+            state.warning = trf!(
+                lang,
+                "“{path}” is already a CVS working copy. Choose another folder, or open it instead.",
+                "“{path}”已经是 CVS 工作副本。请选择其他文件夹，或直接打开它。",
+                path = target.dir.display()
             );
             return Some(Dialog::Checkout(Box::new(state)));
         }
@@ -627,14 +751,18 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
             state.confirmed = Some(target.dir.clone());
             let nested = base_has_cvs && target.dir.starts_with(&base) && target.dir != base;
             state.warning = if nested {
-                format!(
-                    "{} is not empty and sits inside the working copy on screen. Click Checkout again to use it.",
-                    target.dir.display()
+                trf!(
+                    lang,
+                    "“{path}” is not empty and sits inside the working copy on screen. Click Checkout again to use it.",
+                    "“{path}”非空，并且位于当前显示的工作副本内。再次点击“检出”以使用它。",
+                    path = target.dir.display()
                 )
             } else {
-                format!(
-                    "{} is not empty. Click Checkout again to write into it.",
-                    target.dir.display()
+                trf!(
+                    lang,
+                    "“{path}” is not empty. Click Checkout again to write into it.",
+                    "“{path}”非空。再次点击“检出”以写入其中。",
+                    path = target.dir.display()
                 )
             };
             return Some(Dialog::Checkout(Box::new(state)));
@@ -647,14 +775,22 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
         && state.confirmed.as_deref() != Some(target.dir.as_path());
     if nested {
         state.confirmed = Some(target.dir.clone());
-        state.warning = format!(
-            "{} is inside the working copy on screen. Click Checkout again to nest a new working copy here.",
-            target.dir.display()
+        state.warning = trf!(
+            lang,
+            "“{path}” is inside the working copy on screen. Click Checkout again to nest a new working copy here.",
+            "“{path}”位于当前显示的工作副本内。再次点击“检出”以在此嵌套新的工作副本。",
+            path = target.dir.display()
         );
         return Some(Dialog::Checkout(Box::new(state)));
     }
     if let Err(error) = std::fs::create_dir_all(&target.run_dir) {
-        state.warning = format!("Could not create {}: {error}", target.run_dir.display());
+        state.warning = trf!(
+            lang,
+            "Could not create “{path}”: {error}",
+            "无法创建“{path}”：{error}",
+            path = target.run_dir.display(),
+            error = error
+        );
         return Some(Dialog::Checkout(Box::new(state)));
     }
     state.connection.set_root(&root);
@@ -673,7 +809,12 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
             None => None,
             Some(pending) => {
                 let mut dialog = pending.dialog;
-                dialog.warning = "Could not start the login. See the Console.".into();
+                dialog.warning = tr(
+                    lang,
+                    "Could not start the login. See the Console.",
+                    "无法启动登录。请查看控制台。",
+                )
+                .into();
                 Some(Dialog::Checkout(Box::new(dialog)))
             }
         },
@@ -681,7 +822,12 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
             None => None,
             Some(pending) => {
                 let mut dialog = pending.dialog;
-                dialog.warning = "Could not start the checkout. See the Console.".into();
+                dialog.warning = tr(
+                    lang,
+                    "Could not start the checkout. See the Console.",
+                    "无法启动检出。请查看控制台。",
+                )
+                .into();
                 Some(Dialog::Checkout(Box::new(dialog)))
             }
         },
@@ -704,7 +850,7 @@ pub(crate) fn start_pending(
         app.checkout_waiting = Some(pending.target.dir.clone());
         pending.dialog.warning.clear();
         app.pending_checkout = Some(pending);
-        app.status = "Checking out…".into();
+        app.set_status(Notice::tr("Checking out…", "正在检出…"));
         None
     } else {
         Some(pending)
@@ -732,7 +878,7 @@ fn start_login(app: &mut App, root: String, password: String, purpose: LoginPurp
     req.password = Some(password);
     if app.start(req, OutputKind::Console) {
         app.login_purpose = Some(purpose);
-        app.status = "Logging in…".into();
+        app.set_status(Notice::tr("Logging in…", "正在登录…"));
         true
     } else {
         false
@@ -761,14 +907,22 @@ pub(crate) fn warn_dialog(app: &mut App, warning: impl Into<String>) {
         state.warning = warning.clone();
     }
     if !warning.is_empty() {
-        app.status = warning;
+        app.set_status(Notice::raw(warning));
     }
 }
 
 /// The List modules button: ask for the modules file and keep the window open.
 pub(super) fn list_modules(app: &mut App) {
+    let lang = app.lang;
     if app.runner.running {
-        warn_dialog(app, "Stop the running cvs command first.");
+        warn_dialog(
+            app,
+            tr(
+                lang,
+                "Stop the running cvs command first.",
+                "请先停止正在运行的 cvs 命令。",
+            ),
+        );
         return;
     }
     let Some(Dialog::Checkout(state)) = app.dialog.as_ref() else {
@@ -778,8 +932,14 @@ pub(super) fn list_modules(app: &mut App) {
     let root_text = match effective_root(app, state) {
         Some(root) => root,
         None => {
-            let warning = connection_problem(state, base_has_cvs)
-                .unwrap_or_else(|| "Enter a repository, or open a CVS working copy.".to_string());
+            let warning = connection_problem(state, base_has_cvs, lang).unwrap_or_else(|| {
+                tr(
+                    lang,
+                    "Enter a repository, or open a CVS working copy.",
+                    "请输入仓库连接信息，或打开一个 CVS 工作副本。",
+                )
+                .to_string()
+            });
             warn_dialog(app, warning);
             return;
         }
@@ -808,7 +968,14 @@ pub(super) fn list_modules(app: &mut App) {
         None => start_module_list(app, root),
     };
     if !started {
-        warn_dialog(app, "Could not start the module list. See the Console.");
+        warn_dialog(
+            app,
+            tr(
+                lang,
+                "Could not start the module list. See the Console.",
+                "无法启动模块列表读取。请查看控制台。",
+            ),
+        );
     }
 }
 
@@ -817,7 +984,10 @@ pub(crate) fn start_module_list(app: &mut App, root: String) -> bool {
     let req = modules_request(&root);
     if app.start(req, OutputKind::Console) {
         app.module_list_waiting = true;
-        app.status = "Reading the module list — see the Console".into();
+        app.set_status(Notice::tr(
+            "Reading the module list — see the Console",
+            "正在读取模块列表——请查看控制台",
+        ));
         true
     } else {
         false

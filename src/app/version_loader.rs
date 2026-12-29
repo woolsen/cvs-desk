@@ -17,6 +17,8 @@ use cvsdesk::cvs_client::work::{codec, dir};
 use cvsdesk::sidediff::{count_line_endings, DiffModel, DiffOptions, FileMeta, FileText};
 use cvsdesk::temp::Session;
 
+use crate::app::i18n::{tr, trf, Language};
+
 /// The largest text file the window will compare. A full checkout still happens,
 /// but the model is told to show "too large" instead of keeping hundreds of MiB in
 /// memory. The limit is about the component, not about disk speed.
@@ -60,6 +62,7 @@ impl Loader {
         file: String,
         left: Side,
         right: Side,
+        lang: Language,
     ) -> Loader {
         let (tx, rx) = channel();
         let cancel = CancelToken::default();
@@ -75,6 +78,7 @@ impl Loader {
                 &worker_left,
                 &worker_right,
                 &worker_cancel,
+                lang,
             );
             let msg = match result {
                 Ok(pair) if !worker_cancel.is_cancelled() => Msg::Ready(Box::new(
@@ -111,6 +115,7 @@ fn load_pair(
     left: &Side,
     right: &Side,
     cancel: &CancelToken,
+    lang: Language,
 ) -> Result<LoadedPair, String> {
     // One session for both sides: its `Drop` removes both checkouts, whether the
     // second read succeeds or fails.
@@ -122,14 +127,23 @@ fn load_pair(
                 "phase=session result=error {}",
                 cvsdesk::diag::io_error(&error)
             );
-            return Err(format!("temporary folder: {error}"));
+            return Err(trf!(
+                lang,
+                "Could not create a temporary folder: {error}",
+                "无法创建临时文件夹：{error}",
+                error = error
+            ));
         }
     };
-    let left_bytes = load_side(dir, root, globals, file, left, &session, "left", cancel)?;
-    let right_bytes = load_side(dir, root, globals, file, right, &session, "right", cancel)?;
+    let left_bytes = load_side(
+        dir, root, globals, file, left, &session, "left", cancel, lang,
+    )?;
+    let right_bytes = load_side(
+        dir, root, globals, file, right, &session, "right", cancel, lang,
+    )?;
     Ok(LoadedPair {
-        left: file_text(title_for(file, left, true), file, left_bytes),
-        right: file_text(title_for(file, right, false), file, right_bytes),
+        left: file_text(title_for(file, left, true, lang), file, left_bytes),
+        right: file_text(title_for(file, right, false, lang), file, right_bytes),
     })
 }
 
@@ -142,6 +156,7 @@ fn load_side(
     session: &Session,
     child: &str,
     cancel: &CancelToken,
+    lang: Language,
 ) -> Result<Vec<u8>, String> {
     match side {
         Side::WorkingCopy => {
@@ -158,24 +173,43 @@ fn load_side(
                         cvsdesk::diag::file_name(file),
                         cvsdesk::diag::io_error(&error)
                     );
-                    Err(format!("cannot read {}: {error}", path.display()))
+                    Err(trf!(
+                        lang,
+                        "Could not read “{path}”: {error}",
+                        "无法读取“{path}”：{error}",
+                        path = path.display(),
+                        error = error
+                    ))
                 }
             }
         }
-        Side::Revision(revision) => {
-            checkout_revision(dir, root, globals, file, revision, session, child, cancel)
-        }
+        Side::Revision(revision) => checkout_revision(
+            dir, root, globals, file, revision, session, child, cancel, lang,
+        ),
     }
 }
 
 /// The title drawn above a side. The file name appears once, on the first side;
 /// the second side only names the version it shows.
-fn title_for(file: &str, side: &Side, first: bool) -> String {
+fn title_for(file: &str, side: &Side, first: bool, lang: Language) -> String {
     match side {
-        Side::WorkingCopy if first => format!("{file} (working copy)"),
-        Side::WorkingCopy => "local".to_string(),
-        Side::Revision(revision) if first => format!("{file} @ {revision}"),
-        Side::Revision(revision) => format!("@ {revision}"),
+        Side::WorkingCopy if first => trf!(
+            lang,
+            "{file} (working copy)",
+            "{file}（工作副本）",
+            file = file
+        ),
+        Side::WorkingCopy => crate::app::i18n::tr(lang, "local", "本地").to_string(),
+        Side::Revision(revision) if first => trf!(
+            lang,
+            "{file} @ {revision}",
+            "{file} @ {revision}",
+            file = file,
+            revision = revision
+        ),
+        Side::Revision(revision) => {
+            trf!(lang, "@ {revision}", "@ {revision}", revision = revision)
+        }
     }
 }
 
@@ -212,6 +246,7 @@ fn checkout_revision(
     session: &Session,
     child: &str,
     cancel: &CancelToken,
+    lang: Language,
 ) -> Result<Vec<u8>, String> {
     if root.trim().is_empty() {
         log::warn!(
@@ -219,9 +254,14 @@ fn checkout_revision(
             "phase=checkout result=no-root file={}",
             cvsdesk::diag::file_name(file)
         );
-        return Err("this folder has no CVS root".to_string());
+        return Err(tr(
+            lang,
+            "This folder has no CVS root.",
+            "此文件夹没有 CVS 根目录（CVS root）。",
+        )
+        .to_string());
     }
-    let module = match module_path(dir, file) {
+    let module = match module_path(dir, file, lang) {
         Ok(module) => module,
         Err(error) => {
             log::warn!(
@@ -256,7 +296,12 @@ fn checkout_revision(
                 cvsdesk::diag::file_name(file),
                 cancel.is_cancelled()
             );
-            return Err(format!("cvs checkout: {error}"));
+            return Err(trf!(
+                lang,
+                "CVS checkout error: {error}",
+                "CVS 检出错误：{error}",
+                error = error
+            ));
         }
     };
     if cancel.is_cancelled() {
@@ -269,7 +314,7 @@ fn checkout_revision(
             cvsdesk::diag::file_name(file),
             code
         );
-        return Err(sink.failure(code));
+        return Err(sink.failure(code, lang));
     }
 
     // With `-N` the file lands at `dest/<module>`; a server or client that shortens
@@ -283,7 +328,12 @@ fn checkout_revision(
             "phase=checkout result=missing-output file={}",
             cvsdesk::diag::file_name(file)
         );
-        return Err(format!("cvs checkout did not write {module}"));
+        return Err(trf!(
+            lang,
+            "The checkout did not write “{module}”.",
+            "检出未写出“{module}”。",
+            module = module
+        ));
     };
     match std::fs::read(path) {
         Ok(bytes) => Ok(bytes),
@@ -294,13 +344,19 @@ fn checkout_revision(
                 cvsdesk::diag::file_name(file),
                 cvsdesk::diag::io_error(&error)
             );
-            Err(format!("cannot read {}: {error}", path.display()))
+            Err(trf!(
+                lang,
+                "Could not read “{path}”: {error}",
+                "无法读取“{path}”：{error}",
+                path = path.display(),
+                error = error
+            ))
         }
     }
 }
 
 /// The repository path of `file` below the checked-out folder's `CVS/Repository`.
-fn module_path(dir: &Path, file: &str) -> Result<String, String> {
+fn module_path(dir: &Path, file: &str, lang: Language) -> Result<String, String> {
     let file = file.replace('\\', "/");
     let file = file.trim_start_matches("./");
     if file.is_empty()
@@ -309,13 +365,21 @@ fn module_path(dir: &Path, file: &str) -> Result<String, String> {
             .split('/')
             .any(|part| part.is_empty() || part == ".." || part == ".")
     {
-        return Err(format!("invalid file path in the history window: {file}"));
+        return Err(trf!(
+            lang,
+            "Invalid file path in the history window: {file}",
+            "历史窗口中的文件路径无效：{file}",
+            file = file
+        ));
     }
     let folder = dir::read_repository(dir).unwrap_or_default();
     let folder = folder.trim_matches('/');
     if folder.split('/').any(|part| part == ".." || part == ".") {
-        return Err(format!(
-            "invalid repository path in CVS/Repository: {folder}"
+        return Err(trf!(
+            lang,
+            "Invalid repository path in CVS/Repository: {folder}",
+            "CVS/Repository 中的仓库路径无效：{folder}",
+            folder = folder
         ));
     }
     Ok(if folder.is_empty() {
@@ -449,9 +513,14 @@ struct CaptureSink {
 }
 
 impl CaptureSink {
-    fn failure(&self, code: i32) -> String {
+    fn failure(&self, code: i32, lang: Language) -> String {
         if self.errors.is_empty() {
-            format!("cvs checkout failed (exit code {code})")
+            trf!(
+                lang,
+                "CVS checkout failed (exit code {code})",
+                "CVS 检出失败（退出码 {code}）",
+                code = code
+            )
         } else {
             self.errors.join("\n")
         }
@@ -513,16 +582,19 @@ mod tests {
         let dir = scratch("module");
         std::fs::create_dir_all(dir.join("CVS")).unwrap();
         std::fs::write(dir.join("CVS").join("Repository"), "docs/知识库").unwrap();
-        assert_eq!(module_path(&dir, "main.c").unwrap(), "docs/知识库/main.c");
+        assert_eq!(
+            module_path(&dir, "main.c", Language::En).unwrap(),
+            "docs/知识库/main.c"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_file_path_cannot_escape_the_repository_path() {
         let dir = scratch("escape");
-        assert!(module_path(&dir, "../secret.c").is_err());
-        assert!(module_path(&dir, "/etc/passwd").is_err());
-        assert!(module_path(&dir, "a//b.c").is_err());
+        assert!(module_path(&dir, "../secret.c", Language::En).is_err());
+        assert!(module_path(&dir, "/etc/passwd", Language::En).is_err());
+        assert!(module_path(&dir, "a//b.c", Language::En).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -530,14 +602,21 @@ mod tests {
     fn the_second_side_only_names_its_version_or_the_local_file() {
         let file = "main.c";
         assert_eq!(
-            title_for(file, &Side::Revision("1.3".into()), true),
+            title_for(file, &Side::Revision("1.3".into()), true, Language::En),
             "main.c @ 1.3"
         );
         assert_eq!(
-            title_for(file, &Side::Revision("1.4".into()), false),
+            title_for(file, &Side::Revision("1.4".into()), false, Language::En),
             "@ 1.4"
         );
-        assert_eq!(title_for(file, &Side::WorkingCopy, false), "local");
+        assert_eq!(
+            title_for(file, &Side::WorkingCopy, false, Language::En),
+            "local"
+        );
+        assert_eq!(
+            title_for(file, &Side::WorkingCopy, false, Language::ZhHans),
+            "本地"
+        );
     }
 
     #[test]
@@ -602,6 +681,7 @@ mod tests {
             &Side::WorkingCopy,
             &Side::WorkingCopy,
             &CancelToken::default(),
+            Language::En,
         )
         .unwrap();
         assert_eq!(pair.left.text, "a\n\n");
@@ -622,6 +702,7 @@ mod tests {
             &Side::WorkingCopy,
             &Side::WorkingCopy,
             &CancelToken::default(),
+            Language::En,
         )
         .expect("a missing local file is an empty version, not an error");
         assert!(pair.left.text.is_empty());

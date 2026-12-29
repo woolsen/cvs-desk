@@ -118,13 +118,30 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         output: OutputKind::Console,
         output_selection: None,
         prefs: Prefs::default(),
+        lang: super::i18n::Language::En,
         dialog: None,
         update: None,
-        status: String::new(),
+        status: None,
         stop_requested: false,
         #[cfg(debug_assertions)]
         shot: None,
     }
+}
+
+#[test]
+fn changing_the_language_rerenders_a_stored_notice() {
+    use super::i18n::{trf, Language, Notice};
+
+    let mut app = app_with_rows(vec![row("main.c", false)]);
+    let file = "main.c".to_string();
+    app.set_status(Notice::new(move |lang| {
+        trf!(lang, "Opening “{file}”", "正在打开“{file}”", file = file)
+    }));
+    assert_eq!(app.status_text(), "Opening “main.c”");
+    app.lang = Language::ZhHans;
+    assert_eq!(app.status_text(), "正在打开“main.c”");
+    app.lang = Language::En;
+    assert_eq!(app.status_text(), "Opening “main.c”");
 }
 
 pub(super) fn loaded(rows: Vec<Row>) -> entries::Loaded {
@@ -708,12 +725,12 @@ fn the_file_history_entry_needs_one_file() {
     app.selected = HashSet::from([0, 1]);
     app.history_selected();
     assert!(app.history_waiting.is_none());
-    assert!(app.status.contains("one file"));
+    assert!(app.status_text().contains("one file"));
 
     app.selected = HashSet::from([2]);
     app.history_selected();
     assert!(app.history_waiting.is_none());
-    assert!(app.status.contains("not a folder"));
+    assert!(app.status_text().contains("not a folder"));
 }
 
 #[test]
@@ -839,7 +856,11 @@ fn a_hidden_selection_does_not_run_a_command() {
     app.cvs_command(Cmd::Update);
 
     assert!(app.rx.is_none(), "no cvs command should have started");
-    assert!(app.status.contains("hidden by"), "{}", app.status);
+    assert!(
+        app.status_text().contains("hidden by"),
+        "{}",
+        app.status_text()
+    );
 }
 
 #[test]
@@ -864,7 +885,11 @@ fn a_filtered_empty_selection_does_not_open_commit() {
     app.open_commit_dialog(String::new());
 
     assert!(app.dialog.is_none());
-    assert!(app.status.contains("Select files"), "{}", app.status);
+    assert!(
+        app.status_text().contains("Select files"),
+        "{}",
+        app.status_text()
+    );
 }
 
 #[test]
@@ -897,17 +922,26 @@ fn a_listing_marks_the_remote_side_ready() {
 
     assert_eq!(app.remote_state, RemoteState::Ready);
     assert_eq!(app.scope_counts(), (1, 1));
-    assert_eq!(app.remote_status_label(), "1 on server");
+    assert_eq!(
+        app.remote_status_label(super::i18n::Language::En),
+        "1 on server"
+    );
 }
 
 #[test]
 fn an_unfinished_listing_never_reports_zero() {
     let mut app = app_with_rows(vec![row("a.txt", false)]);
     app.remote_state = RemoteState::Loading;
-    assert_eq!(app.remote_status_label(), "Checking server…");
+    assert_eq!(
+        app.remote_status_label(super::i18n::Language::En),
+        "Checking server…"
+    );
 
     app.remote_state = RemoteState::Failed;
-    assert_eq!(app.remote_status_label(), "Server list unavailable");
+    assert_eq!(
+        app.remote_status_label(super::i18n::Language::En),
+        "Server list unavailable"
+    );
 }
 
 #[test]
@@ -930,7 +964,11 @@ fn a_server_only_selection_does_not_run_a_local_command() {
     app.cvs_command(Cmd::Commit);
 
     assert!(app.rx.is_none(), "no cvs command should have started");
-    assert!(app.status.contains("on the server"), "{}", app.status);
+    assert!(
+        app.status_text().contains("on the server"),
+        "{}",
+        app.status_text()
+    );
 }
 
 /// The index of `name` in the window's rows, whichever order the listing left them in.
@@ -1031,7 +1069,12 @@ fn a_partial_checkout_does_not_try_to_fetch() {
         .plan_get(AfterGet::Open, server)
         .expect_err("a partial checkout cannot add the file");
 
-    assert!(error.contains("partial checkout"), "{error}");
+    assert!(
+        error
+            .text(super::i18n::Language::En)
+            .contains("partial checkout"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1045,7 +1088,10 @@ fn diff_on_a_server_file_still_needs_one_row() {
         .plan_get(AfterGet::Diff, first)
         .expect_err("two rows cannot open one diff");
 
-    assert!(error.contains("one file"), "{error}");
+    assert!(
+        error.text(super::i18n::Language::En).contains("one file"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1125,9 +1171,9 @@ fn a_file_that_appears_before_the_fetch_is_not_fetched_again() {
     app.start_get(plan);
 
     assert!(
-        app.status.contains("already in this folder"),
+        app.status_text().contains("already in this folder"),
         "the file on disk wins: {}",
-        app.status
+        app.status_text()
     );
     assert!(app.get_then.is_none(), "no fetch was started");
     assert!(
@@ -1263,7 +1309,11 @@ fn a_failed_entry_write_starts_no_fetch() {
         "a record that cannot be written must not start a fetch: {:?}",
         app.runner.lines
     );
-    assert!(app.status.contains("Could not write"), "{}", app.status);
+    assert!(
+        app.status_text().contains("Could not write"),
+        "{}",
+        app.status_text()
+    );
     assert!(app.get_then.is_none());
 
     fs::remove_dir_all(&root).ok();
@@ -1333,7 +1383,11 @@ fn a_failed_fetch_removes_its_record_and_drops_the_action() {
         "a failed fetch must not run the action: {:?}",
         app.runner.lines
     );
-    assert!(app.status.contains("Could not fetch"), "{}", app.status);
+    assert!(
+        app.status_text().contains("Could not fetch"),
+        "{}",
+        app.status_text()
+    );
     let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
     assert!(
         !entries.contains("report.txt"),
@@ -1366,7 +1420,11 @@ fn a_fetch_that_did_not_arrive_is_reported_and_taken_back() {
         "nothing runs for a file that is not there: {:?}",
         app.runner.lines
     );
-    assert!(app.status.contains("did not send"), "{}", app.status);
+    assert!(
+        app.status_text().contains("did not send"),
+        "{}",
+        app.status_text()
+    );
     let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
     assert!(
         !entries.contains("report.txt"),
@@ -1402,7 +1460,11 @@ fn a_fetch_for_another_folder_is_dropped() {
         "the action must not run in the folder the reader moved to: {:?}",
         app.runner.lines
     );
-    assert!(app.status.contains("folder changed"), "{}", app.status);
+    assert!(
+        app.status_text().contains("folder changed"),
+        "{}",
+        app.status_text()
+    );
 
     fs::remove_dir_all(&other).ok();
 }
@@ -1553,7 +1615,11 @@ fn a_server_only_selection_does_not_open_a_commit_dialog() {
     app.open_commit_dialog(String::new());
 
     assert!(app.dialog.is_none());
-    assert!(app.status.contains("on the server"), "{}", app.status);
+    assert!(
+        app.status_text().contains("on the server"),
+        "{}",
+        app.status_text()
+    );
 }
 
 #[test]
@@ -1994,7 +2060,7 @@ fn a_successful_credentials_login_closes_its_window() {
     app.poll();
 
     assert!(app.dialog.is_none(), "the window must close after a login");
-    assert_eq!(app.status, "Logged in");
+    assert_eq!(app.status_text(), "Logged in");
     assert!(
         app.credentials_root.is_empty(),
         "the saved password must be read again for the key"
@@ -2033,7 +2099,7 @@ fn a_successful_credentials_login_runs_the_command_it_kept() {
         app.dialog.is_none(),
         "a successful login must not leave the window open"
     );
-    assert_eq!(app.status, "Retrying…");
+    assert_eq!(app.status_text(), "Retrying…");
     assert!(app.login_purpose.is_none());
 
     app.stop();
@@ -2176,7 +2242,11 @@ fn a_typo_in_the_address_keeps_the_folder_and_says_so() {
     app.address = "not-there".into();
     assert!(!app.submit_address());
     assert_eq!(app.dir, root);
-    assert!(app.status.contains("No such folder"), "{}", app.status);
+    assert!(
+        app.status_text().contains("No such folder"),
+        "{}",
+        app.status_text()
+    );
 
     app.address = "sub".into();
     assert!(app.submit_address());

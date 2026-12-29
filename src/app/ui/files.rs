@@ -11,6 +11,7 @@ use cvsdesk::util::truncate_columns;
 
 use super::{fonts, icons, state_color, typography};
 use crate::app::files::{display_name, search_id, FilterPreset, Filters, SortKey};
+use crate::app::i18n::{state_label, tr, trf, Language, Notice};
 use crate::app::{AfterGet, App, RemoteState};
 
 /// What a nav-bar button asked for, handled after the row has been drawn.
@@ -47,40 +48,55 @@ fn file_menu(
     remote: bool,
     is_dir: bool,
     single_file: bool,
+    lang: Language,
 ) -> Vec<Vec<(&'static str, FileMenuAction)>> {
-    let mut groups = vec![vec![("Open", FileMenuAction::Open)]];
+    let open = tr(lang, "Open", "打开");
+    let update = tr(lang, "Update", "更新");
+    let diff = tr(lang, "Diff", "差异");
+    let history = tr(lang, "History", "历史");
+    let status = tr(lang, "Status", "状态");
+    let mut groups = vec![vec![(open, FileMenuAction::Open)]];
     if remote {
         if !is_dir {
             groups.push(vec![
-                ("Update", FileMenuAction::Update),
-                ("Diff", FileMenuAction::Diff),
-                ("History", FileMenuAction::History),
-                ("Status", FileMenuAction::Status),
+                (update, FileMenuAction::Update),
+                (diff, FileMenuAction::Diff),
+                (history, FileMenuAction::History),
+                (status, FileMenuAction::Status),
             ]);
         }
     } else {
         let mut commands = vec![
-            ("Update", FileMenuAction::Update),
-            ("Commit…", FileMenuAction::Commit),
+            (update, FileMenuAction::Update),
+            (tr(lang, "Commit…", "提交…"), FileMenuAction::Commit),
         ];
         if single_file {
-            commands.push(("Diff", FileMenuAction::Diff));
+            commands.push((diff, FileMenuAction::Diff));
         }
         if !is_dir {
-            commands.push(("History", FileMenuAction::History));
+            commands.push((history, FileMenuAction::History));
         }
-        commands.push(("Tags…", FileMenuAction::Tags));
-        commands.push(("Status", FileMenuAction::Status));
+        commands.push((tr(lang, "Tags…", "标签…"), FileMenuAction::Tags));
+        commands.push((status, FileMenuAction::Status));
         groups.push(commands);
     }
     groups.push(vec![
-        ("Copy name", FileMenuAction::CopyName),
-        ("Copy full path", FileMenuAction::CopyPath),
+        (tr(lang, "Copy name", "复制名称"), FileMenuAction::CopyName),
+        (
+            tr(lang, "Copy full path", "复制完整路径"),
+            FileMenuAction::CopyPath,
+        ),
     ]);
     if !remote {
         groups.push(vec![
-            ("Show in Explorer", FileMenuAction::ShowInExplorer),
-            ("Move To Trash", FileMenuAction::MoveToTrash),
+            (
+                tr(lang, "Show in Explorer", "在资源管理器中显示"),
+                FileMenuAction::ShowInExplorer,
+            ),
+            (
+                tr(lang, "Move To Trash", "移到回收站"),
+                FileMenuAction::MoveToTrash,
+            ),
         ]);
     }
     groups
@@ -218,6 +234,7 @@ impl App {
     /// The address bar above the list: back, forward, up, reload, the path, and the
     /// two selection shortcuts that used to sit in the list's header.
     fn ui_nav_bar(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let mut action: Option<NavAction> = None;
         let mut submit = false;
         ui.horizontal(|ui| {
@@ -234,16 +251,26 @@ impl App {
                 .clicked()
             };
 
-            if button(ui, self.history.can_back(), BACK, "Back") {
+            if button(ui, self.history.can_back(), BACK, tr(lang, "Back", "后退")) {
                 action = Some(NavAction::Back);
             }
-            if button(ui, self.history.can_forward(), FORWARD, "Forward") {
+            if button(
+                ui,
+                self.history.can_forward(),
+                FORWARD,
+                tr(lang, "Forward", "前进"),
+            ) {
                 action = Some(NavAction::Forward);
             }
-            if button(ui, self.can_go_up(), UP, "Up") {
+            if button(ui, self.can_go_up(), UP, tr(lang, "Up", "上一级")) {
                 action = Some(NavAction::Up);
             }
-            if button(ui, true, RELOAD, "Reload this folder") {
+            if button(
+                ui,
+                true,
+                RELOAD,
+                tr(lang, "Reload this folder", "重新加载此文件夹"),
+            ) {
                 action = Some(NavAction::Reload);
             }
             ui.separator();
@@ -271,7 +298,7 @@ impl App {
                     [field_width, field_height(ui)],
                     egui::TextEdit::singleline(&mut self.address)
                         .id(id)
-                        .hint_text("Folder path")
+                        .hint_text(tr(lang, "Folder path", "文件夹路径"))
                         .margin(FIELD_MARGIN),
                 );
                 let entered =
@@ -288,7 +315,11 @@ impl App {
                     self.address = self.dir.display().to_string();
                     self.address_editing = false;
                 }
-                response.on_hover_text("Type a folder path and press Enter. Esc cancels.");
+                response.on_hover_text(tr(
+                    lang,
+                    "Type a folder path and press Enter. Esc cancels.",
+                    "输入文件夹路径并按 Enter。按 Esc 取消。",
+                ));
             } else {
                 let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(field_width, field_height(ui)),
@@ -325,7 +356,12 @@ impl App {
                 }
                 response
                     .on_hover_cursor(egui::CursorIcon::Text)
-                    .on_hover_text(format!("{}\nClick to type a path.", self.dir.display()));
+                    .on_hover_text(trf!(
+                        lang,
+                        "{path}\nClick to type a path.",
+                        "{path}\n点击以输入路径。",
+                        path = self.dir.display()
+                    ));
             }
 
             ui.add_space(6.0);
@@ -355,7 +391,9 @@ impl App {
     /// A filter that is not the default keeps the button lit while the row is folded,
     /// so a hidden row never hides the fact that the list is filtered.
     fn ui_filter_toggle(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let preset = self.filters.preset();
+        let preset = preset.label(lang);
         let filtered = !self.filters.is_default();
         let response = ui
             .add(
@@ -364,14 +402,26 @@ impl App {
                     .selected(self.filters_open || filtered),
             )
             .on_hover_text(if self.filters_open {
-                format!("Hide the filter bar. Filter: {}.", preset.label())
+                trf!(
+                    lang,
+                    "Hide the filter bar. Filter: {preset}.",
+                    "隐藏筛选栏。筛选：{preset}。",
+                    preset = preset
+                )
             } else if filtered {
-                format!(
-                    "Show the filter bar. Filter: {} — the list is filtered.",
-                    preset.label()
+                trf!(
+                    lang,
+                    "Show the filter bar. Filter: {preset} — the list is filtered.",
+                    "显示筛选栏。筛选：{preset}——列表已筛选。",
+                    preset = preset
                 )
             } else {
-                "Show the filter bar: task presets, scope and CVS states.".to_owned()
+                tr(
+                    lang,
+                    "Show the filter bar: task presets, scope and CVS states.",
+                    "显示筛选栏：任务预设、范围和 CVS 状态。",
+                )
+                .to_owned()
             });
         if response.clicked() {
             self.filters_open = !self.filters_open;
@@ -383,6 +433,7 @@ impl App {
     /// close control. Closing always clears the filter, so a closed box and a filtered
     /// list can never disagree.
     fn ui_search_box(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let id = search_id();
         let icon_button = |ui: &mut egui::Ui, glyph: &str, tip: &str| {
             ui.add(
@@ -394,7 +445,7 @@ impl App {
         };
 
         if !self.search_open {
-            if icon_button(ui, SEARCH, "Search this folder") {
+            if icon_button(ui, SEARCH, tr(lang, "Search this folder", "搜索此文件夹")) {
                 self.open_search();
             }
             return;
@@ -402,7 +453,15 @@ impl App {
 
         // Right-to-left order: the close button is drawn first, so it stays at the
         // right edge and the field grows to its left.
-        if icon_button(ui, CLOSE, "Close the search and clear the filter (Esc)") {
+        if icon_button(
+            ui,
+            CLOSE,
+            tr(
+                lang,
+                "Close the search and clear the filter (Esc)",
+                "关闭搜索并清除筛选（Esc）",
+            ),
+        ) {
             self.close_search(ui.ctx());
             return;
         }
@@ -425,7 +484,7 @@ impl App {
             [SEARCH_FIELD_W, field_height(ui)],
             egui::TextEdit::singleline(&mut self.search)
                 .id(id)
-                .hint_text("Search this folder")
+                .hint_text(tr(lang, "Search this folder", "搜索此文件夹"))
                 .align(egui::Align2::LEFT_CENTER)
                 .margin(FIELD_MARGIN),
         );
@@ -440,8 +499,12 @@ impl App {
 
         let shown = self.order.len();
         let total = self.rows.len();
-        response.on_hover_text(format!(
-            "{shown} of {total} rows match. Case-insensitive; * and ? are wildcards. Esc closes."
+        response.on_hover_text(trf!(
+            lang,
+            "{shown} of {total} rows match. Case-insensitive; * and ? are wildcards. Esc closes.",
+            "匹配 {shown} / {total} 行。不区分大小写；* 和 ? 是通配符。按 Esc 关闭。",
+            shown = shown,
+            total = total
         ));
     }
 
@@ -449,6 +512,7 @@ impl App {
     /// its data column, the sortable cells take a click and a hover tint, and the active
     /// cell carries a small up or down arrow after its name.
     fn ui_list_header(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(width, typography::LIST_HEADER_H),
@@ -457,35 +521,35 @@ impl App {
         let g = ListGeometry::for_width(width);
         let headings = [
             Heading {
-                label: "File",
+                label: tr(lang, "File", "文件"),
                 cell_x: 0.0,
                 w: g.state_x,
                 text_x: ICON_INSET,
                 key: Some(SortKey::Name),
             },
             Heading {
-                label: "State",
+                label: tr(lang, "State", "状态"),
                 cell_x: g.state_x,
                 w: STATE_W,
                 text_x: g.state_x,
                 key: Some(SortKey::State),
             },
             Heading {
-                label: "Revision",
+                label: tr(lang, "Revision", "修订版本"),
                 cell_x: g.revision_x,
                 w: REVISION_W,
                 text_x: g.revision_x,
                 key: Some(SortKey::Revision),
             },
             Heading {
-                label: "Opts",
+                label: tr(lang, "Opts", "选项"),
                 cell_x: g.opts_x,
                 w: OPTS_W,
                 text_x: g.opts_x,
                 key: None,
             },
             Heading {
-                label: "Recorded",
+                label: tr(lang, "Recorded", "记录时间"),
                 cell_x: g.date_x,
                 w: DATE_W,
                 text_x: g.date_x,
@@ -516,17 +580,20 @@ impl App {
                 Some(key) => {
                     let sorted = self.effective_sort() == key;
                     let tip = if sorted {
-                        format!(
-                            "Sorted by {}, {}. Click to reverse.",
-                            h.label,
-                            if self.sort_asc {
-                                "ascending"
-                            } else {
-                                "descending"
-                            }
+                        let direction = if self.sort_asc {
+                            tr(lang, "ascending", "升序")
+                        } else {
+                            tr(lang, "descending", "降序")
+                        };
+                        trf!(
+                            lang,
+                            "Sorted by {label}, {direction}. Click to reverse.",
+                            "按{label}排序，{direction}。点击可反向排序。",
+                            label = h.label,
+                            direction = direction
                         )
                     } else {
-                        format!("Sort by {}", h.label)
+                        trf!(lang, "Sort by {label}", "按{label}排序", label = h.label)
                     };
                     if exact_hover {
                         ui.painter().rect_filled(cell, 0.0, HEADER_HOVER);
@@ -548,9 +615,11 @@ impl App {
                         egui::WidgetInfo::labeled(egui::Role::Label, true, h.label)
                     });
                     if exact_hover {
-                        response.on_hover_text(
+                        response.on_hover_text(tr(
+                            lang,
                             "The entry's keyword options, e.g. -kb (binary) or -ku (unicode).",
-                        );
+                            "条目的关键字选项，例如 -kb（二进制）或 -ku（Unicode）。",
+                        ));
                     }
                 }
             }
@@ -611,16 +680,29 @@ impl App {
     /// The task presets and the state switches. One menu, so a preset is always a
     /// complete view and a manual change immediately reads as `Custom`.
     fn ui_filter_menu(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let preset = self.filters.preset();
-        let active = self.filters.filtering().len();
+        let active = self.filters.filtering(lang).len();
+        let preset_label = preset.label(lang);
         let label = if active == 0 {
-            format!("Filter: {}", preset.label())
+            trf!(
+                lang,
+                "Filter: {preset}",
+                "筛选：{preset}",
+                preset = preset_label
+            )
         } else {
-            format!("Filter: {} ({active})", preset.label())
+            trf!(
+                lang,
+                "Filter: {preset} ({count})",
+                "筛选：{preset}（{count}）",
+                preset = preset_label,
+                count = active
+            )
         };
         ui.menu_button(label, |ui| {
             ui.set_min_width(300.0);
-            ui.label(egui::RichText::new("View").small().weak());
+            ui.label(egui::RichText::new(tr(lang, "View", "视图")).small().weak());
             for choice in [
                 FilterPreset::WorkingCopy,
                 FilterPreset::MyChanges,
@@ -630,7 +712,7 @@ impl App {
                 FilterPreset::AllNames,
             ] {
                 if ui
-                    .selectable_label(preset == choice, choice.label())
+                    .selectable_label(preset == choice, choice.label(lang))
                     .clicked()
                 {
                     self.filters.apply_preset(choice);
@@ -639,15 +721,34 @@ impl App {
             }
 
             ui.separator();
-            ui.label(egui::RichText::new("Scope").small().weak());
+            ui.label(
+                egui::RichText::new(tr(lang, "Scope", "范围"))
+                    .small()
+                    .weak(),
+            );
             let (local, remote) = self.scope_counts();
             for (scope, label, count) in [
-                (ViewScope::WorkingCopy, "Local", local),
-                (ViewScope::NotCheckedOut, "On server", remote),
-                (ViewScope::All, "All names", local + remote),
+                (ViewScope::WorkingCopy, tr(lang, "Local", "本地"), local),
+                (
+                    ViewScope::NotCheckedOut,
+                    tr(lang, "On server", "位于服务器"),
+                    remote,
+                ),
+                (
+                    ViewScope::All,
+                    tr(lang, "All names", "所有名称"),
+                    local + remote,
+                ),
             ] {
+                let text = trf!(
+                    lang,
+                    "{label} ({count})",
+                    "{label}（{count}）",
+                    label = label,
+                    count = count
+                );
                 if ui
-                    .selectable_label(self.filters.scope == scope, format!("{label} ({count})"))
+                    .selectable_label(self.filters.scope == scope, text)
                     .clicked()
                 {
                     self.filters.scope = scope;
@@ -656,24 +757,32 @@ impl App {
             }
 
             ui.separator();
-            ui.label(egui::RichText::new("CVS state").small().weak());
+            ui.label(
+                egui::RichText::new(tr(lang, "CVS state", "CVS 状态"))
+                    .small()
+                    .weak(),
+            );
             let local_scope = self.filters.scope != ViewScope::NotCheckedOut;
             for (state, count) in self.filter_state_counts() {
                 let label = match state {
-                    State::Unchanged => "Up-to-date",
-                    State::Modified => "Modified",
-                    State::Added => "Added",
-                    State::Removed => "Removed",
-                    State::Conflict => "Conflicts",
-                    State::Unknown => "Untracked",
-                    State::Missing => "Missing locally",
-                    _ => state.label(),
+                    State::Unchanged => state_label(state, lang),
+                    State::Modified => tr(lang, "Modified", "本地已修改"),
+                    State::Added => tr(lang, "Added", "本地已添加"),
+                    State::Removed => tr(lang, "Removed", "本地已移除"),
+                    State::Conflict => tr(lang, "Conflicts", "冲突"),
+                    State::Unknown => tr(lang, "Untracked", "未跟踪"),
+                    State::Missing => tr(lang, "Missing locally", "本地缺失"),
+                    _ => state_label(state, lang),
                 };
-                let mut on = self.filters.enabled(state);
-                let response = ui.add_enabled(
-                    local_scope,
-                    egui::Checkbox::new(&mut on, format!("{label} ({count})")),
+                let text = trf!(
+                    lang,
+                    "{label} ({count})",
+                    "{label}（{count}）",
+                    label = label,
+                    count = count
                 );
+                let mut on = self.filters.enabled(state);
+                let response = ui.add_enabled(local_scope, egui::Checkbox::new(&mut on, text));
                 if response.changed() {
                     self.filters.set_state(state, on);
                     self.order_dirty = true;
@@ -681,44 +790,65 @@ impl App {
             }
             if !local_scope {
                 ui.label(
-                    egui::RichText::new("Repository names have no local CVS state.")
-                        .small()
-                        .weak(),
+                    egui::RichText::new(tr(
+                        lang,
+                        "Repository names have no local CVS state.",
+                        "仓库名称没有本地 CVS 状态。",
+                    ))
+                    .small()
+                    .weak(),
                 );
             }
 
             ui.separator();
             let folder_count = self.rows.iter().filter(|row| row.is_dir).count();
             let mut folders = self.filters.folders;
-            if ui
-                .checkbox(&mut folders, format!("Sub-folders ({folder_count})"))
-                .changed()
-            {
+            let folder_text = trf!(
+                lang,
+                "Sub-folders ({count})",
+                "子文件夹（{count}）",
+                count = folder_count
+            );
+            if ui.checkbox(&mut folders, folder_text).changed() {
                 self.filters.folders = folders;
                 self.order_dirty = true;
             }
             let mut hide_unknown = self.filters.hide_unknown;
-            if ui.checkbox(&mut hide_unknown, "Hide untracked").changed() {
+            if ui
+                .checkbox(
+                    &mut hide_unknown,
+                    tr(lang, "Hide untracked", "隐藏未跟踪的文件"),
+                )
+                .changed()
+            {
                 self.filters.hide_unknown = hide_unknown;
                 self.order_dirty = true;
             }
             let mut hide_missing = self.filters.hide_missing;
-            if ui.checkbox(&mut hide_missing, "Hide missing").changed() {
+            if ui
+                .checkbox(
+                    &mut hide_missing,
+                    tr(lang, "Hide missing", "隐藏缺失的文件"),
+                )
+                .changed()
+            {
                 self.filters.hide_missing = hide_missing;
                 self.order_dirty = true;
             }
 
             ui.separator();
-            if ui.button("Reset filters").clicked() {
+            if ui.button(tr(lang, "Reset filters", "重置筛选")).clicked() {
                 self.filters = Filters::default();
                 self.order_dirty = true;
                 ui.close();
             }
         })
         .response
-        .on_hover_text(
+        .on_hover_text(tr(
+            lang,
             "Task presets and state switches. The list always says which view is active.",
-        );
+            "任务预设和状态开关。列表会始终显示当前视图。",
+        ));
     }
 
     /// The scope bar: the one place that says whether the repository side is hidden,
@@ -734,22 +864,45 @@ impl App {
 
     /// The filter row itself: scope, presets and state switches.
     fn ui_filter_row(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let (_, remote) = self.scope_counts();
         let remote_label = match self.remote_state {
-            RemoteState::Off => "On server (—)".to_string(),
-            RemoteState::Loading if self.remote_found > 0 => {
-                format!("On server (checking… {})", self.remote_found)
+            RemoteState::Off => tr(lang, "On server (—)", "位于服务器（—）").to_string(),
+            RemoteState::Loading if self.remote_found > 0 => trf!(
+                lang,
+                "On server (checking… {count})",
+                "位于服务器（正在检查… {count}）",
+                count = self.remote_found
+            ),
+            RemoteState::Loading => {
+                tr(lang, "On server (checking…)", "位于服务器（正在检查…）").to_string()
             }
-            RemoteState::Loading => "On server (checking…)".to_string(),
-            RemoteState::Ready => format!("On server ({remote})"),
-            RemoteState::Stopped => format!("On server ({remote}, partial)"),
-            RemoteState::Failed => "On server (unavailable)".to_string(),
+            RemoteState::Ready => trf!(
+                lang,
+                "On server ({count})",
+                "位于服务器（{count}）",
+                count = remote
+            ),
+            RemoteState::Stopped => trf!(
+                lang,
+                "On server ({count}, partial)",
+                "位于服务器（{count}，部分）",
+                count = remote
+            ),
+            RemoteState::Failed => {
+                tr(lang, "On server (unavailable)", "位于服务器（不可用）").to_string()
+            }
         };
-        let cache_note = self.remote_cache_note();
+        let cache_note = self.remote_cache_note(lang);
+        let base_hint = tr(
+            lang,
+            "Names the server has in this folder that this checkout does not. Read with rlog -R -l for this folder only; Refresh reads the whole subtree.",
+            "服务器在此文件夹中拥有、但当前检出尚未包含的名称。仅用 rlog -R -l 读取此文件夹；刷新会读取整个子树。",
+        );
         let server_hint = if cache_note.is_empty() {
-            "Names the server has in this folder that this checkout does not. Read with rlog -R -l for this folder only; Refresh reads the whole subtree.".to_string()
+            base_hint.to_string()
         } else {
-            format!("Names the server has in this folder that this checkout does not. {cache_note}")
+            format!("{base_hint} {cache_note}")
         };
         let mut chosen = None;
         ui.horizontal(|ui| {
@@ -757,11 +910,13 @@ impl App {
             if ui
                 .selectable_label(
                     self.filters.scope == ViewScope::WorkingCopy,
-                    "Local",
+                    tr(lang, "Local", "本地"),
                 )
-                .on_hover_text(
+                .on_hover_text(tr(
+                    lang,
                     "Rows that belong to this local checkout, including missing and untracked files.",
-                )
+                    "属于此本地检出的行，包括缺失和未跟踪的文件。",
+                ))
                 .clicked()
             {
                 chosen = Some(ViewScope::WorkingCopy);
@@ -777,8 +932,15 @@ impl App {
                 chosen = Some(ViewScope::NotCheckedOut);
             }
             if ui
-                .selectable_label(self.filters.scope == ViewScope::All, "All names")
-                .on_hover_text("Local rows together with repository-only names.")
+                .selectable_label(
+                    self.filters.scope == ViewScope::All,
+                    tr(lang, "All names", "所有名称"),
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Local rows together with repository-only names.",
+                    "本地行以及仅存在于仓库中的名称。",
+                ))
                 .clicked()
             {
                 chosen = Some(ViewScope::All);
@@ -786,21 +948,36 @@ impl App {
             self.ui_filter_menu(ui);
             ui.separator();
             ui.label(
-                egui::RichText::new(format!("{} of {} rows", self.order.len(), self.rows.len()))
-                    .small()
-                    .weak(),
+                egui::RichText::new(trf!(
+                    lang,
+                    "{shown} of {total} rows",
+                    "显示 {shown} / {total} 行",
+                    shown = self.order.len(),
+                    total = self.rows.len()
+                ))
+                .small()
+                .weak(),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.has_active_filter() && ui.small_button("Clear").clicked() {
+                if self.has_active_filter()
+                    && ui
+                        .small_button(tr(lang, "Clear", "清除"))
+                        .clicked()
+                {
                     self.filters = Filters::default();
                     self.search.clear();
                     self.order_dirty = true;
                 }
                 if !self.selected.is_empty() {
                     ui.label(
-                        egui::RichText::new(format!("{} selected", self.selected.len()))
-                            .small()
-                            .weak(),
+                        egui::RichText::new(trf!(
+                            lang,
+                            "{count} selected",
+                            "已选择 {count} 项",
+                            count = self.selected.len()
+                        ))
+                        .small()
+                        .weak(),
                     );
                 }
             });
@@ -816,19 +993,25 @@ impl App {
     /// Warnings that stay visible even while the filter row is folded: selection
     /// hidden behind the filters, and a partial checkout that update will not fill.
     fn ui_scope_warnings(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         let hidden = self.hidden_selected_count();
         if hidden > 0 {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} selected · {} hidden by filters",
-                        self.selected.len(),
-                        hidden
+                    egui::RichText::new(trf!(
+                        lang,
+                        "{selected} selected · {hidden} hidden by filters",
+                        "已选择 {selected} 项 · {hidden} 项被筛选隐藏",
+                        selected = self.selected.len(),
+                        hidden = hidden
                     ))
                     .small()
                     .color(egui::Color32::from_rgb(150, 90, 0)),
                 );
-                if ui.small_button("Clear hidden").clicked() {
+                if ui
+                    .small_button(tr(lang, "Clear hidden", "清除隐藏项"))
+                    .clicked()
+                {
                     self.clear_hidden_selection();
                 }
             });
@@ -837,22 +1020,26 @@ impl App {
         if self.partial_checkout {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(tr(
+                        lang,
                         "Partial checkout (CVS/Entries.Static) — Update will not add missing files here.",
-                    )
+                        "部分检出（CVS/Entries.Static）——“更新”不会在此处添加缺失的文件。",
+                    ))
                     .small()
                     .color(egui::Color32::from_rgb(70, 100, 135)),
                 )
-                .on_hover_text(
+                .on_hover_text(tr(
+                    lang,
                     "CVS marked this folder static, so update will not fetch new files into it.",
-                );
+                    "CVS 已将此文件夹标记为静态，因此更新不会向其中获取新文件。",
+                ));
             });
         }
 
         // The folder tag is shown once here, not repeated on every row. A row only gets
         // its own glyph when its tag differs from this one.
         if !self.sticky.is_empty() {
-            let full = sticky_banner(&self.sticky);
+            let full = sticky_banner(&self.sticky, lang);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(sticky_icon(&self.sticky))
@@ -863,7 +1050,12 @@ impl App {
                     egui::Label::new(egui::RichText::new(&full).small().color(STICKY_COLOR))
                         .truncate(),
                 )
-                .on_hover_text(format!("{full}\nClear it with update -A."));
+                .on_hover_text(trf!(
+                    lang,
+                    "{banner}\nClear it with update -A.",
+                    "{banner}\n可使用 update -A 清除。",
+                    banner = full
+                ));
             });
         }
     }
@@ -903,7 +1095,10 @@ impl App {
             self.reload();
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::U)) {
             if self.root.trim().is_empty() {
-                self.status = "This folder is not a CVS working copy".into();
+                self.set_status(Notice::tr(
+                    "This folder is not a CVS working copy",
+                    "此文件夹不是 CVS 工作副本",
+                ));
             } else {
                 self.cvs_command(Cmd::Update);
             }
@@ -925,6 +1120,7 @@ impl App {
     }
 
     pub(super) fn ui_file_list(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
         self.ensure_order();
         self.list_shortcuts(ui.ctx());
         if !ui.ctx().egui_wants_keyboard_input()
@@ -1003,7 +1199,11 @@ impl App {
                             let mut pick = |ui: &mut egui::Ui, label: &str, action: FileMenuAction| {
                                 let response = ui.button(label);
                                 let hint = if remote && !r.is_dir {
-                                    Some("Gets the file from the server first.")
+                                    Some(tr(
+                                        lang,
+                                        "Gets the file from the server first.",
+                                        "会先从服务器获取该文件。",
+                                    ))
                                 } else {
                                     None
                                 };
@@ -1024,9 +1224,8 @@ impl App {
                                 } else {
                                     true
                                 };
-                            for (at, group) in file_menu(remote, r.is_dir, single_file)
-                                .iter()
-                                .enumerate()
+                            for (at, group) in
+                                file_menu(remote, r.is_dir, single_file, lang).iter().enumerate()
                             {
                                 if at > 0 {
                                     ui.separator();
@@ -1045,21 +1244,43 @@ impl App {
                         };
                         let mut tip = if r.is_dir {
                             if remote {
-                                format!(
-                                    "{}\nDouble-click to create this empty folder; its files stay on the server",
-                                    r.name
+                                trf!(
+                                    lang,
+                                    "{name}\nDouble-click to create this empty folder; its files stay on the server",
+                                    "{name}\n双击以创建此空文件夹；其文件仍保留在服务器上",
+                                    name = r.name
                                 )
                             } else {
-                                format!("{}\nDouble-click to open this folder", r.name)
+                                trf!(
+                                    lang,
+                                    "{name}\nDouble-click to open this folder",
+                                    "{name}\n双击以打开此文件夹",
+                                    name = r.name
+                                )
                             }
                         } else {
                             r.name.clone()
                         };
                         if !r.tag.is_empty() {
                             let (kind, name) = sticky_kind(&r.tag);
-                            tip.push_str(&format!("\nSticky {kind}: {name}"));
+                            let kind = match kind {
+                                "branch" => tr(lang, "branch", "分支"),
+                                "date" => tr(lang, "date", "日期"),
+                                _ => tr(lang, "tag", "标签"),
+                            };
+                            tip.push_str(&trf!(
+                                lang,
+                                "\nSticky {kind}: {name}",
+                                "\n粘性{kind}：{name}",
+                                kind = kind,
+                                name = name
+                            ));
                             if !self.sticky.is_empty() && r.tag != self.sticky {
-                                tip.push_str("\nThis file's tag differs from the folder's.");
+                                tip.push_str(tr(
+                                    lang,
+                                    "\nThis file's tag differs from the folder's.",
+                                    "\n此文件的标签与文件夹的标签不同。",
+                                ));
                             }
                         }
                         resp.on_hover_text(tip);
@@ -1124,7 +1345,12 @@ impl App {
                                 color,
                             );
                         };
-                        put(r.state.label(), left + g.state_x, STATE_W, color);
+                        put(
+                            state_label(r.state, lang),
+                            left + g.state_x,
+                            STATE_W,
+                            color,
+                        );
                         // A row whose tag equals the folder's inherits it; only a file
                         // with its own tag (or an untagged folder) needs the glyph.
                         let show_sticky = !r.tag.is_empty()
@@ -1172,11 +1398,21 @@ impl App {
                     if self.order.is_empty() {
                         ui.add_space(12.0);
                         let message = if self.loading.is_some() {
-                            "Reading folder…".to_string()
+                            tr(lang, "Reading folder…", "正在读取文件夹…").to_string()
                         } else if !self.search.trim().is_empty() {
-                            format!("No name matches \"{}\".", self.search.trim())
+                            trf!(
+                                lang,
+                                "No name matches “{search}”.",
+                                "没有名称匹配“{search}”。",
+                                search = self.search.trim()
+                            )
                         } else {
-                            "Nothing to show with these filters.".to_string()
+                            tr(
+                                lang,
+                                "Nothing to show with these filters.",
+                                "当前筛选条件下没有可显示的内容。",
+                            )
+                            .to_string()
                         };
                         ui.label(egui::RichText::new(message).italics().weak());
                     }
@@ -1263,7 +1499,10 @@ impl App {
                     return;
                 };
                 if row.is_dir {
-                    self.status = "File History needs a file, not a folder".into();
+                    self.set_status(Notice::tr(
+                        "File History needs a file, not a folder",
+                        "文件历史需要选择文件，而不是文件夹",
+                    ));
                     return;
                 }
                 let name = row.name.clone();
@@ -1298,7 +1537,10 @@ impl App {
                     return;
                 };
                 if row.origin == Origin::Remote {
-                    self.status = "The selected item is on the server; check it out first".into();
+                    self.set_status(Notice::tr(
+                        "The selected item is on the server; check it out first",
+                        "所选项目位于服务器上；请先检出",
+                    ));
                     return;
                 }
                 let name = row.name.clone();
@@ -1441,12 +1683,27 @@ fn sticky_kind(tag: &str) -> (&'static str, &str) {
 }
 
 /// The folder-level sentence: what the pin means for the next update and commit.
-fn sticky_banner(tag: &str) -> String {
+fn sticky_banner(tag: &str, lang: Language) -> String {
     let (kind, name) = sticky_kind(tag);
     match kind {
-        "branch" => format!("Sticky branch: {name} — updates follow it; commits go to it."),
-        "date" => format!("Sticky date: {name} — updates stay on it; commits are refused."),
-        _ => format!("Sticky tag: {name} — updates stay on it; commits are refused."),
+        "branch" => trf!(
+            lang,
+            "Sticky branch: {name} — updates follow it; commits go to it.",
+            "粘性分支：{name}——更新跟随该分支；提交写入该分支。",
+            name = name
+        ),
+        "date" => trf!(
+            lang,
+            "Sticky date: {name} — updates stay on it; commits are refused.",
+            "粘性日期：{name}——更新停留在该日期；不允许提交。",
+            name = name
+        ),
+        _ => trf!(
+            lang,
+            "Sticky tag: {name} — updates stay on it; commits are refused.",
+            "粘性标签：{name}——更新停留在该标签；不允许提交。",
+            name = name
+        ),
     }
 }
 
@@ -1775,7 +2032,7 @@ mod tests {
             app.rows.is_empty(),
             "a reload clears the list before the read"
         );
-        assert_eq!(app.status, "Reading folder…");
+        assert_eq!(app.status_text(), "Reading folder…");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -2229,7 +2486,7 @@ mod tests {
             "the folder line already names this tag"
         );
         assert!(
-            text_pos(&frame, &sticky_banner("TBRANCH")).is_some(),
+            text_pos(&frame, &sticky_banner("TBRANCH", Language::En)).is_some(),
             "the folder tag is named once above the list"
         );
     }
@@ -2246,7 +2503,7 @@ mod tests {
             .find(|pos| pos.y < header_y);
 
         assert!(
-            text_pos(&frame, &sticky_banner("N1.2")).is_some(),
+            text_pos(&frame, &sticky_banner("N1.2", Language::En)).is_some(),
             "the tag's name is on screen, not only in a tooltip"
         );
         assert!(banner_icon.is_some(), "the banner carries the type glyph");

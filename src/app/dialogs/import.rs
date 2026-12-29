@@ -7,6 +7,7 @@ use cvsdesk::prefs::Prefs;
 use super::connection::ConnectionForm;
 use super::repository;
 use super::{Dialog, DialogAction};
+use crate::app::i18n::{tr, Language};
 use crate::app::{App, OutputKind};
 
 pub(super) fn show(
@@ -17,25 +18,26 @@ pub(super) fn show(
     module: &mut String,
     connection: &mut ConnectionForm,
     prefs: &Prefs,
+    lang: Language,
 ) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
-    egui::Window::new("Import")
+    egui::Window::new(tr(lang, "Import", "导入"))
         .open(&mut open)
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(false)
         .default_width(560.0)
         .show(ctx, |ui| {
-            repository::show(ui, connection, None);
+            repository::show(ui, connection, None, lang);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Repository (module):");
+                ui.label(tr(lang, "Repository (module):", "仓库（模块）："));
                 ui.text_edit_singleline(module);
                 // Modules imported before are offered again (P_ImportModuleNames).
                 if !prefs.import_modules.is_empty() {
                     egui::ComboBox::from_id_salt("module_recent")
-                        .selected_text("recent…")
+                        .selected_text(tr(lang, "recent…", "最近…"))
                         .width(80.0)
                         .show_ui(ui, |ui| {
                             for name in prefs.import_modules.clone() {
@@ -47,12 +49,12 @@ pub(super) fn show(
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Vendor tag:");
+                ui.label(tr(lang, "Vendor tag:", "供应商标签："));
                 ui.text_edit_singleline(vendor);
                 // Tags used before are offered for reuse (P_VendorNames).
                 if !prefs.vendor_names.is_empty() {
                     egui::ComboBox::from_id_salt("vendor_recent")
-                        .selected_text("recent…")
+                        .selected_text(tr(lang, "recent…", "最近…"))
                         .width(80.0)
                         .show_ui(ui, |ui| {
                             for name in prefs.vendor_names.clone() {
@@ -64,12 +66,12 @@ pub(super) fn show(
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Release tag:");
+                ui.label(tr(lang, "Release tag:", "发行标签："));
                 ui.text_edit_singleline(release);
                 // The same for release tags (P_ReleaseNames).
                 if !prefs.release_names.is_empty() {
                     egui::ComboBox::from_id_salt("release_recent")
-                        .selected_text("recent…")
+                        .selected_text(tr(lang, "recent…", "最近…"))
                         .width(80.0)
                         .show_ui(ui, |ui| {
                             for name in prefs.release_names.clone() {
@@ -86,10 +88,14 @@ pub(super) fn show(
             if same {
                 ui.colored_label(
                     egui::Color32::from_rgb(180, 60, 60),
-                    "Vendor Tag and Release Tag can't have the same values.",
+                    tr(
+                        lang,
+                        "Vendor Tag and Release Tag can't have the same values.",
+                        "供应商标签和发行标签不能相同。",
+                    ),
                 );
             }
-            ui.label("Message:");
+            ui.label(tr(lang, "Message:", "说明："));
             ui.add(
                 egui::TextEdit::multiline(message)
                     .desired_rows(3)
@@ -102,16 +108,20 @@ pub(super) fn show(
                     && !vendor.trim().is_empty()
                     && !release.trim().is_empty()
                     && connection_ready;
-                let import = ui.add_enabled(ok, egui::Button::new("Import"));
+                let import = ui.add_enabled(ok, egui::Button::new(tr(lang, "Import", "导入")));
                 let import = if connection_ready {
                     import
                 } else {
-                    import.on_disabled_hover_text("Enter a repository connection")
+                    import.on_disabled_hover_text(tr(
+                        lang,
+                        "Enter a repository connection",
+                        "请输入仓库连接信息",
+                    ))
                 };
                 if import.clicked() {
                     action = Some(DialogAction::Import);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(lang, "Cancel", "取消")).clicked() {
                     action = Some(DialogAction::Close);
                 }
             });

@@ -7,6 +7,7 @@ use cvsdesk::cvs::{Cmd, CommandRequest};
 use cvsdesk::tags::{self, TagDetail, TagInfo};
 
 use super::{Dialog, DialogAction};
+use crate::app::i18n::{tr, trf, Language};
 use crate::app::ui::files::{
     HEADER_BG, HEADER_LINE, HEADER_RULE, HEADER_TEXT, ROW_HOVER_BG, ROW_SELECTED_BG,
 };
@@ -81,22 +82,24 @@ pub(super) fn show(
     state: &mut TagsState,
     busy: bool,
     has_cvs: bool,
+    lang: Language,
 ) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
-    egui::Window::new("Tags")
+    egui::Window::new(tr(lang, "Tags", "标签"))
         .open(&mut open)
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(true)
         .default_width(580.0)
         .show(ctx, |ui| {
-            wrap::label_in(
-                ui,
-                &format!("Scope: {}", state.scope_label),
-                typography::small(),
-                true,
+            let scope = trf!(
+                lang,
+                "Scope: {scope}",
+                "范围：{scope}",
+                scope = state.scope_label
             );
+            wrap::label_in(ui, &scope, typography::small(), true);
             ui.add_space(4.0);
 
             // The name can be typed while the list is still being read; only the button
@@ -104,7 +107,7 @@ pub(super) fn show(
             let form_enabled = has_cvs;
             ui.add_enabled_ui(form_enabled, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Tag name:");
+                    ui.label(tr(lang, "Tag name:", "标签名称："));
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut state.name)
                             .hint_text("Release_1_0")
@@ -118,51 +121,81 @@ pub(super) fn show(
                     let problem = if name.is_empty() {
                         None
                     } else {
-                        tags::name_problem(name)
+                        tag_name_problem(name, lang)
                     };
                     let exists = !name.is_empty() && state.tags.iter().any(|tag| tag.name == name);
                     let can_create = !busy && !name.is_empty() && problem.is_none() && !exists;
                     if ui
-                        .add_enabled(can_create, egui::Button::new("Create tag"))
+                        .add_enabled(
+                            can_create,
+                            egui::Button::new(tr(lang, "Create tag", "创建标签")),
+                        )
                         .clicked()
                     {
                         action = Some(DialogAction::TagsCreate);
                     }
                 });
-                ui.checkbox(&mut state.branch, "Create as branch");
+                ui.checkbox(
+                    &mut state.branch,
+                    tr(lang, "Create as branch", "创建为分支"),
+                );
                 if let Some(problem) =
-                    tags::name_problem(&state.name).filter(|_| !state.name.trim().is_empty())
+                    tag_name_problem(&state.name, lang).filter(|_| !state.name.trim().is_empty())
                 {
                     ui.colored_label(ERROR, problem);
                 } else if !state.name.trim().is_empty()
                     && state.tags.iter().any(|tag| tag.name == state.name.trim())
                 {
-                    ui.colored_label(ERROR, "A tag with this name already exists");
+                    ui.colored_label(
+                        ERROR,
+                        tr(
+                            lang,
+                            "A tag with this name already exists",
+                            "已存在同名标签",
+                        ),
+                    );
                 }
             });
             if !has_cvs {
-                ui.colored_label(ERROR, "This folder is not a CVS working copy.");
+                ui.colored_label(
+                    ERROR,
+                    tr(
+                        lang,
+                        "This folder is not a CVS working copy.",
+                        "此文件夹不是 CVS 工作副本。",
+                    ),
+                );
             }
 
             ui.separator();
             if state.loading {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Reading tags…");
+                    ui.label(tr(lang, "Reading tags…", "正在读取标签…"));
                 });
             } else if !state.error.is_empty() {
                 ui.colored_label(ERROR, &state.error);
-                if ui.add_enabled(!busy, egui::Button::new("Retry")).clicked() {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(tr(lang, "Retry", "重试")))
+                    .clicked()
+                {
                     action = Some(DialogAction::TagsRetry);
                 }
             }
 
             let mut picked = None;
             if !state.tags.is_empty() {
-                picked = list(ui, state);
-                details(ui, state);
+                picked = list(ui, state, lang);
+                details(ui, state, lang);
             } else if !state.loading && state.error.is_empty() {
-                ui.label(egui::RichText::new("No tags in this scope yet.").weak());
+                ui.label(
+                    egui::RichText::new(tr(
+                        lang,
+                        "No tags in this scope yet.",
+                        "此范围内还没有标签。",
+                    ))
+                    .weak(),
+                );
             }
             if let Some(name) = picked {
                 if select(state, name) && action.is_none() {
@@ -173,26 +206,37 @@ pub(super) fn show(
             ui.separator();
             ui.horizontal(|ui| {
                 if let Some(name) = state.confirm.clone() {
-                    ui.label(format!("Delete tag {}?", name));
+                    ui.label(trf!(
+                        lang,
+                        "Delete tag {name}?",
+                        "要删除标签 {name} 吗？",
+                        name = name
+                    ));
                     if ui
-                        .add_enabled(!busy && has_cvs, egui::Button::new("Delete"))
+                        .add_enabled(
+                            !busy && has_cvs,
+                            egui::Button::new(tr(lang, "Delete", "删除")),
+                        )
                         .clicked()
                     {
                         action = Some(DialogAction::TagsDelete);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(lang, "Cancel", "取消")).clicked() {
                         state.confirm = None;
                     }
                 } else {
                     let can_delete = state.selected.is_some() && !busy && has_cvs;
                     if ui
-                        .add_enabled(can_delete, egui::Button::new("Delete tag…"))
+                        .add_enabled(
+                            can_delete,
+                            egui::Button::new(tr(lang, "Delete tag…", "删除标签…")),
+                        )
                         .clicked()
                     {
                         state.confirm = state.selected.clone();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr(lang, "Close", "关闭")).clicked() {
                             action = Some(DialogAction::Close);
                         }
                     });
@@ -241,9 +285,9 @@ fn select(state: &mut TagsState, name: String) -> bool {
 
 /// One full-width row per tag. The band, not the text, is the hit target, so a click
 /// anywhere on the line selects the tag the way the file list does.
-fn list(ui: &mut egui::Ui, state: &TagsState) -> Option<String> {
+fn list(ui: &mut egui::Ui, state: &TagsState, lang: Language) -> Option<String> {
     let width = ui.available_width();
-    heading(ui, width);
+    heading(ui, width, lang);
     let mut picked = None;
     egui::ScrollArea::vertical()
         .id_salt("tags_list")
@@ -255,7 +299,7 @@ fn list(ui: &mut egui::Ui, state: &TagsState) -> Option<String> {
             ui.spacing_mut().item_spacing.y = 0.0;
             for tag in &state.tags {
                 let selected = state.selected.as_deref() == Some(tag.name.as_str());
-                if row(ui, tag, selected).clicked() {
+                if row(ui, tag, selected, lang).clicked() {
                     picked = Some(tag.name.clone());
                 }
             }
@@ -265,7 +309,7 @@ fn list(ui: &mut egui::Ui, state: &TagsState) -> Option<String> {
 
 /// The heading band, painted from the same column geometry as the rows and the same
 /// colors as the file list's heading.
-fn heading(ui: &mut egui::Ui, width: f32) {
+fn heading(ui: &mut egui::Ui, width: f32, lang: Language) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, typography::LIST_HEADER_H),
         egui::Sense::hover(),
@@ -287,9 +331,12 @@ fn heading(ui: &mut egui::Ui, width: f32) {
         );
     }
     for (label, x) in [
-        ("Name", NAME_INSET),
-        ("Type", columns.type_x + COLUMN_GAP),
-        ("Revision", columns.revision_x + COLUMN_GAP),
+        (tr(lang, "Name", "名称"), NAME_INSET),
+        (tr(lang, "Type", "类型"), columns.type_x + COLUMN_GAP),
+        (
+            tr(lang, "Revision", "修订版本"),
+            columns.revision_x + COLUMN_GAP,
+        ),
     ] {
         painter.text(
             egui::pos2(rect.left() + x, rect.center().y),
@@ -302,7 +349,7 @@ fn heading(ui: &mut egui::Ui, width: f32) {
 }
 
 /// One tag line: full-width selected or hovered band, then the name, kind and revision.
-fn row(ui: &mut egui::Ui, tag: &TagInfo, selected: bool) -> egui::Response {
+fn row(ui: &mut egui::Ui, tag: &TagInfo, selected: bool, lang: Language) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width, typography::LIST_ROW_H),
@@ -334,7 +381,11 @@ fn row(ui: &mut egui::Ui, tag: &TagInfo, selected: bool) -> egui::Response {
         rect,
         columns.type_x + COLUMN_GAP,
         TYPE_W - COLUMN_GAP,
-        tag.type_label(),
+        if tag.branch {
+            tr(lang, "branch", "分支")
+        } else {
+            tr(lang, "tag", "标签")
+        },
         if tag.branch { BRANCH } else { MUTED },
     );
     cell(
@@ -346,9 +397,11 @@ fn row(ui: &mut egui::Ui, tag: &TagInfo, selected: bool) -> egui::Response {
         tag.revision_label(),
         REVISION_TEXT,
     );
-    response.on_hover_text(format!(
-        "{}\nClick to see the revision, author and date",
-        tag.name
+    response.on_hover_text(trf!(
+        lang,
+        "{name}\nClick to see the revision, author and date",
+        "{name}\n点击查看修订版本、作者和日期",
+        name = tag.name
     ))
 }
 
@@ -385,7 +438,7 @@ fn minute_time(date_time: &str) -> &str {
 
 /// The selected tag's change, read only when the row is picked. The heading names the
 /// revision and shows its author and time; the line under it is the commit message.
-fn details(ui: &mut egui::Ui, state: &TagsState) {
+fn details(ui: &mut egui::Ui, state: &TagsState, lang: Language) {
     ui.add_space(6.0);
     ui.vertical(|ui| {
         // Keep the window the same height whether or not a row is selected, so picking a
@@ -397,7 +450,12 @@ fn details(ui: &mut egui::Ui, state: &TagsState) {
             .and_then(|name| state.tags.iter().find(|tag| &tag.name == name))
         else {
             ui.label(
-                egui::RichText::new("Select a tag to see its revision, author and message.").weak(),
+                egui::RichText::new(tr(
+                    lang,
+                    "Select a tag to see its revision, author and message.",
+                    "选择一个标签以查看其修订版本、作者和提交说明。",
+                ))
+                .weak(),
             );
             return;
         };
@@ -405,9 +463,13 @@ fn details(ui: &mut egui::Ui, state: &TagsState) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(
-                    egui::RichText::new("Reading revision details…")
-                        .small()
-                        .weak(),
+                    egui::RichText::new(tr(
+                        lang,
+                        "Reading revision details…",
+                        "正在读取修订版本详情…",
+                    ))
+                    .small()
+                    .weak(),
                 );
             });
             return;
@@ -427,9 +489,13 @@ fn details(ui: &mut egui::Ui, state: &TagsState) {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(
                 egui::RichText::new(if tag.branch {
-                    "First revision on this branch"
+                    tr(
+                        lang,
+                        "First revision on this branch",
+                        "此分支上的首个修订版本",
+                    )
                 } else {
-                    "Tagged revision"
+                    tr(lang, "Tagged revision", "标签指向的修订版本")
                 })
                 .color(MUTED),
             );
@@ -444,6 +510,26 @@ fn details(ui: &mut egui::Ui, state: &TagsState) {
             wrap::label_in(ui, &detail.message, font, false);
         }
     });
+}
+
+/// The tag-name check, with its message in the window's language. The library keeps its
+/// own English wording for non-GUI callers; the three messages it returns are stable.
+fn tag_name_problem(name: &str, lang: Language) -> Option<String> {
+    tags::name_problem(name).map(|problem| match problem.as_str() {
+        "A tag name is needed" => tr(lang, "A tag name is needed", "需要输入标签名称").to_string(),
+        "A tag name must start with a letter" => tr(
+            lang,
+            "A tag name must start with a letter",
+            "标签名称必须以字母开头",
+        )
+        .to_string(),
+        _ => tr(
+            lang,
+            "Tag names can use letters, digits, - and _ only",
+            "标签名称只能包含字母、数字、- 和 _",
+        )
+        .to_string(),
+    })
 }
 
 /// Create the tag named in the window. The request carries the scope the window was

@@ -38,6 +38,7 @@ sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [build-dependencies]
 embed-resource = "3"

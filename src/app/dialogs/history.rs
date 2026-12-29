@@ -17,6 +17,7 @@ use cvsdesk::sidediff::DiffModel;
 use cvsdesk::sidediff::{DiffOptions, FileText};
 
 use super::DialogAction;
+use crate::app::i18n::{tr, trf, Language};
 use crate::app::ui::diff_view::DiffView;
 use crate::app::ui::typography::small_monospace;
 use crate::app::version_loader::{Loader, Msg, Side};
@@ -129,6 +130,33 @@ fn shown_tag(tags: &[String]) -> Option<(&str, usize)> {
     tags.first().map(|tag| (tag.as_str(), tags.len() - 1))
 }
 
+fn badge_labels(lang: Language) -> (&'static str, &'static str, &'static str) {
+    (
+        tr(lang, "working", "工作"),
+        tr(lang, "latest", "最新"),
+        tr(lang, "dead", "已移除"),
+    )
+}
+
+fn history_summary(history: &History, lang: Language) -> String {
+    trf!(
+        lang,
+        "{revisions} revisions · {branches} branches · {tags} tags",
+        "{revisions} 个修订版本 · {branches} 个分支 · {tags} 个标签",
+        revisions = history.revisions.len(),
+        branches = history.branch_count(),
+        tags = history.tag_count()
+    )
+}
+
+fn diff_error_text(error: &str, lang: Language) -> String {
+    if error == "the diff preview stopped" {
+        crate::app::i18n::tr(lang, "The diff preview stopped.", "差异预览已停止。").to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// The widest revision cell, capped at [`REV_COL_MAX`]: the revision number plus
 /// whichever of `working`, `latest` and `dead` sit on it.
 fn revision_column_width(
@@ -138,6 +166,7 @@ fn revision_column_width(
     latest: Option<usize>,
     mono: &egui::FontId,
     small: &egui::FontId,
+    lang: Language,
 ) -> f32 {
     let width_of = |text: &str, font: &egui::FontId| {
         painter
@@ -145,10 +174,11 @@ fn revision_column_width(
             .size()
             .x
     };
+    let (working_label, latest_label, dead_label) = badge_labels(lang);
     let badge_widths = [
-        width_of("working", small),
-        width_of("latest", small),
-        width_of("dead", small),
+        width_of(working_label, small),
+        width_of(latest_label, small),
+        width_of(dead_label, small),
     ];
     let mut widest = REV_W;
     for (index, node) in revisions.iter().enumerate() {
@@ -716,7 +746,7 @@ int main(int argc, char **argv)
         self.queue_preview();
     }
 
-    fn tick(&mut self, ctx: &egui::Context, globals: &[String]) {
+    fn tick(&mut self, ctx: &egui::Context, globals: &[String], lang: Language) {
         self.poll_loader();
 
         if !self.demo && self.diff_open && self.loader.is_none() {
@@ -725,7 +755,7 @@ int main(int argc, char **argv)
                     self.pending = None;
                     let dir = self.dir.clone();
                     let root = self.root.clone();
-                    self.start_loader(&dir, &root, globals);
+                    self.start_loader(&dir, &root, globals, lang);
                 }
             }
         }
@@ -735,7 +765,7 @@ int main(int argc, char **argv)
         }
     }
 
-    fn start_loader(&mut self, dir: &Path, root: &str, globals: &[String]) {
+    fn start_loader(&mut self, dir: &Path, root: &str, globals: &[String], lang: Language) {
         let left = self.diff_left.clone();
         let right = self.diff_right.clone();
 
@@ -749,6 +779,7 @@ int main(int argc, char **argv)
             self.file.clone(),
             left,
             right,
+            lang,
         ));
     }
 
@@ -852,8 +883,9 @@ pub(super) fn show(
     globals: &[String],
     raise: bool,
     embedded: bool,
+    lang: Language,
 ) -> Option<DialogAction> {
-    state.tick(ctx, globals);
+    state.tick(ctx, globals, lang);
 
     let mut action = None;
     let mut open = true;
@@ -862,18 +894,18 @@ pub(super) fn show(
         // A photograph has to come from the main viewport: eframe does not deliver a
         // screenshot request to an immediate viewport. The same toolbar, list and details
         // are drawn in a window here, so the picture shows the real history UI.
-        embedded_history_window(ctx, state, &mut action, &mut open);
+        embedded_history_window(ctx, state, &mut action, &mut open, lang);
         if state.diff_open {
-            embedded_diff_window(ctx, state);
+            embedded_diff_window(ctx, state, lang);
         }
     } else {
         ctx.show_viewport_immediate(
             history_viewport_id(),
-            history_viewport(state, raise),
+            history_viewport(state, raise, lang),
             |ui, _class| {
                 egui::Panel::top("file_history_toolbar")
-                    .show(ui, |ui| toolbar(ui, state, &mut action));
-                body(ui, state);
+                    .show(ui, |ui| toolbar(ui, state, &mut action, lang));
+                body(ui, state, lang);
 
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     open = false;
@@ -894,7 +926,7 @@ pub(super) fn show(
         // cost to the frame that opens the history, while the user is already waiting for
         // the log. A screenshot run (`raise == false`) only builds it when it is open.
         if state.diff_open || raise {
-            diff_window(ctx, state, raise);
+            diff_window(ctx, state, raise, lang);
         }
     }
 
@@ -913,35 +945,46 @@ fn embedded_history_window(
     state: &mut HistoryState,
     action: &mut Option<DialogAction>,
     open: &mut bool,
+    lang: Language,
 ) {
-    egui::Window::new(format!("File History — {}", state.file))
-        .id(egui::Id::unique("file_history_embedded"))
-        .open(open)
-        .default_pos([24.0, 36.0])
-        .default_size([920.0, 590.0])
-        .collapsible(false)
-        .resizable(true)
-        .show(ctx, |ui| {
-            egui::Panel::top("file_history_toolbar").show(ui, |ui| toolbar(ui, state, action));
-            body(ui, state);
-        });
+    egui::Window::new(trf!(
+        lang,
+        "File History — {file}",
+        "文件历史——{file}",
+        file = state.file
+    ))
+    .id(egui::Id::unique("file_history_embedded"))
+    .open(open)
+    .default_pos([24.0, 36.0])
+    .default_size([920.0, 590.0])
+    .collapsible(false)
+    .resizable(true)
+    .show(ctx, |ui| {
+        egui::Panel::top("file_history_toolbar").show(ui, |ui| toolbar(ui, state, action, lang));
+        body(ui, state, lang);
+    });
 }
 
 /// The diff window as an `egui::Window` inside the main viewport, for a photograph.
-fn embedded_diff_window(ctx: &egui::Context, state: &mut HistoryState) {
-    egui::Window::new(format!("Diff — {}", state.file))
-        .id(egui::Id::unique("file_history_diff_embedded"))
-        .default_pos([30.0, 34.0])
-        .default_size([980.0, 610.0])
-        .collapsible(false)
-        .resizable(true)
-        .show(ctx, |ui| diff(ui, state));
+fn embedded_diff_window(ctx: &egui::Context, state: &mut HistoryState, lang: Language) {
+    egui::Window::new(trf!(
+        lang,
+        "Diff — {file}",
+        "差异——{file}",
+        file = state.file
+    ))
+    .id(egui::Id::unique("file_history_diff_embedded"))
+    .default_pos([30.0, 34.0])
+    .default_size([980.0, 610.0])
+    .collapsible(false)
+    .resizable(true)
+    .show(ctx, |ui| diff(ui, state, lang));
 }
 
 /// The revision list and the details under the toolbar. The details are a bottom panel
 /// so the list keeps the whole window width; the split between them can be dragged. The
 /// diff has its own window, opened from the details' Diff button.
-fn body(ui: &mut egui::Ui, state: &mut HistoryState) {
+fn body(ui: &mut egui::Ui, state: &mut HistoryState, lang: Language) {
     let visible = state.visible_indices();
     state.ensure_visible(&visible);
 
@@ -949,8 +992,10 @@ fn body(ui: &mut egui::Ui, state: &mut HistoryState) {
         .resizable(true)
         .default_size(260.0)
         .min_size(160.0)
-        .show(ui, |ui| details(ui, state));
-    egui::CentralPanel::default().show(ui, |ui| list(ui, state, &visible, ui.available_height()));
+        .show(ui, |ui| details(ui, state, lang));
+    egui::CentralPanel::default().show(ui, |ui| {
+        list(ui, state, &visible, ui.available_height(), lang)
+    });
 }
 
 /// Draw only the diff window, with no File History list beside it. The reply to the
@@ -962,12 +1007,13 @@ pub(super) fn show_diff(
     globals: &[String],
     raise: bool,
     embedded: bool,
+    lang: Language,
 ) -> Option<DialogAction> {
-    state.tick(ctx, globals);
+    state.tick(ctx, globals, lang);
     if embedded {
-        embedded_diff_window(ctx, state);
+        embedded_diff_window(ctx, state, lang);
     } else {
-        diff_window(ctx, state, raise);
+        diff_window(ctx, state, raise, lang);
     }
 
     if state.diff_open {
@@ -982,9 +1028,14 @@ fn history_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("file_history")
 }
 
-fn history_viewport(state: &HistoryState, active: bool) -> egui::ViewportBuilder {
+fn history_viewport(state: &HistoryState, active: bool, lang: Language) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
-        .with_title(format!("File History — {}", state.file))
+        .with_title(trf!(
+            lang,
+            "File History — {file}",
+            "文件历史——{file}",
+            file = state.file
+        ))
         .with_inner_size([920.0, 650.0])
         .with_min_inner_size([700.0, 420.0])
         .with_active(active)
@@ -994,9 +1045,19 @@ fn diff_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("file_history_diff")
 }
 
-fn diff_viewport(state: &HistoryState, visible: bool, active: bool) -> egui::ViewportBuilder {
+fn diff_viewport(
+    state: &HistoryState,
+    visible: bool,
+    active: bool,
+    lang: Language,
+) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
-        .with_title(format!("Diff — {}", state.file))
+        .with_title(trf!(
+            lang,
+            "Diff — {file}",
+            "差异——{file}",
+            file = state.file
+        ))
         .with_inner_size([1100.0, 650.0])
         .with_min_inner_size([640.0, 320.0])
         .with_visible(visible)
@@ -1010,7 +1071,7 @@ fn diff_viewport(state: &HistoryState, visible: bool, active: bool) -> egui::Vie
 /// history is open. Closing the diff only hides it: a new native window and its wgpu
 /// surface are expensive, and creating them in the frame of the Diff… click froze the
 /// whole application for a moment.
-fn diff_window(ctx: &egui::Context, state: &mut HistoryState, raise: bool) {
+fn diff_window(ctx: &egui::Context, state: &mut HistoryState, raise: bool, lang: Language) {
     let visible = state.diff_open;
     let mut close_requested = false;
 
@@ -1019,14 +1080,14 @@ fn diff_window(ctx: &egui::Context, state: &mut HistoryState, raise: bool) {
         // `active` must not follow `visible`: changing it makes egui recreate the
         // window, which is the cost this function avoids. The explicit Focus command
         // below raises the window when it opens.
-        diff_viewport(state, visible, raise),
+        diff_viewport(state, visible, raise, lang),
         |ui, _class| {
             if !visible {
                 // A hidden viewport still runs its UI and paints. Drawing nothing
                 // keeps the price of keeping it warm negligible.
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| diff(ui, state));
+            egui::CentralPanel::default().show(ui, |ui| diff(ui, state, lang));
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 close_requested = true;
             }
@@ -1047,23 +1108,36 @@ fn diff_window(ctx: &egui::Context, state: &mut HistoryState, raise: bool) {
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, state: &mut HistoryState, action: &mut Option<DialogAction>) {
+fn toolbar(
+    ui: &mut egui::Ui,
+    state: &mut HistoryState,
+    action: &mut Option<DialogAction>,
+    lang: Language,
+) {
     ui.horizontal(|ui| {
-        if ui.button("Refresh").clicked() {
+        if ui.button(tr(lang, "Refresh", "刷新")).clicked() {
             *action = Some(DialogAction::HistoryRefresh);
         }
 
         let mut branch = state.branch_filter.clone();
         let branch_text = match &branch {
-            BranchFilter::All => "All branches".to_string(),
-            BranchFilter::Trunk => "Trunk only".to_string(),
+            BranchFilter::All => tr(lang, "All branches", "所有分支").to_string(),
+            BranchFilter::Trunk => tr(lang, "Trunk only", "仅主干").to_string(),
             BranchFilter::Branch(id) => state.history.branch_label(id).unwrap_or(id).to_string(),
         };
         egui::ComboBox::from_id_salt("file_history_branch")
             .selected_text(branch_text)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut branch, BranchFilter::All, "All branches");
-                ui.selectable_value(&mut branch, BranchFilter::Trunk, "Trunk only");
+                ui.selectable_value(
+                    &mut branch,
+                    BranchFilter::All,
+                    tr(lang, "All branches", "所有分支"),
+                );
+                ui.selectable_value(
+                    &mut branch,
+                    BranchFilter::Trunk,
+                    tr(lang, "Trunk only", "仅主干"),
+                );
                 for id in state.history.branch_ids() {
                     let label = state.history.branch_label(&id).unwrap_or(&id).to_string();
                     ui.selectable_value(&mut branch, BranchFilter::Branch(id), label);
@@ -1075,13 +1149,17 @@ fn toolbar(ui: &mut egui::Ui, state: &mut HistoryState, action: &mut Option<Dial
 
         ui.add(
             egui::TextEdit::singleline(&mut state.filter)
-                .hint_text("Filter revisions")
+                .hint_text(tr(lang, "Filter revisions", "筛选修订版本"))
                 .desired_width(190.0),
         );
 
         if state.loading {
             ui.spinner();
-            ui.label(egui::RichText::new("Refreshing…").small().color(MUTED));
+            ui.label(
+                egui::RichText::new(tr(lang, "Refreshing…", "正在刷新…"))
+                    .small()
+                    .color(MUTED),
+            );
         }
         if !state.error.is_empty() {
             ui.colored_label(DEAD, &state.error);
@@ -1089,7 +1167,7 @@ fn toolbar(ui: &mut egui::Ui, state: &mut HistoryState, action: &mut Option<Dial
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                egui::RichText::new(state.history.summary())
+                egui::RichText::new(history_summary(&state.history, lang))
                     .small()
                     .color(MUTED),
             );
@@ -1097,13 +1175,27 @@ fn toolbar(ui: &mut egui::Ui, state: &mut HistoryState, action: &mut Option<Dial
     });
 }
 
-fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: f32) {
+fn list(
+    ui: &mut egui::Ui,
+    state: &mut HistoryState,
+    visible: &[usize],
+    height: f32,
+    lang: Language,
+) {
     if state.history.revisions.is_empty() {
-        ui.label("No revisions in this log.");
+        ui.label(tr(
+            lang,
+            "No revisions in this log.",
+            "此日志中没有修订版本。",
+        ));
         return;
     }
     if visible.is_empty() {
-        ui.label("No revisions match the filter.");
+        ui.label(tr(
+            lang,
+            "No revisions match the filter.",
+            "没有符合筛选条件的修订版本。",
+        ));
         return;
     }
 
@@ -1144,6 +1236,7 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
         latest,
         &mono,
         &small,
+        lang,
     );
     let tag_w = tag_column_width(&painter, &state.history.revisions, &branch_labels, &small);
     let tag_x = rev_x + rev_w + COL_GAP;
@@ -1153,7 +1246,7 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
     painter.text(
         egui::pos2(rev_x, y),
         egui::Align2::LEFT_CENTER,
-        "Revision",
+        tr(lang, "Revision", "修订版本"),
         small.clone(),
         MUTED,
     );
@@ -1161,7 +1254,7 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
         painter.text(
             egui::pos2(tag_x, y),
             egui::Align2::LEFT_CENTER,
-            "Tag",
+            tr(lang, "Tag", "标签"),
             small.clone(),
             MUTED,
         );
@@ -1169,21 +1262,21 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
     painter.text(
         egui::pos2(msg_x, y),
         egui::Align2::LEFT_CENTER,
-        "Message",
+        tr(lang, "Message", "提交说明"),
         small.clone(),
         MUTED,
     );
     painter.text(
         egui::pos2(author_right, y),
         egui::Align2::RIGHT_CENTER,
-        "Author",
+        tr(lang, "Author", "作者"),
         small.clone(),
         MUTED,
     );
     painter.text(
         egui::pos2(date_right, y),
         egui::Align2::RIGHT_CENTER,
-        "Date",
+        tr(lang, "Date", "日期"),
         small,
         MUTED,
     );
@@ -1281,17 +1374,33 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
                 let rev_limit = row_rev_x + rev_w;
                 let mut badge_x = revision.right() + REV_BADGE_GAP;
                 let mut badges = 0;
+                let (working_label, latest_label, dead_label) = badge_labels(lang);
                 if working_index == Some(index) {
-                    badge_x =
-                        badge_fit(&painter, badge_x, y, "working", &small, WORKING, rev_limit);
+                    badge_x = badge_fit(
+                        &painter,
+                        badge_x,
+                        y,
+                        working_label,
+                        &small,
+                        WORKING,
+                        rev_limit,
+                    );
                     badges += 1;
                 }
                 if latest == Some(index) {
-                    badge_x = badge_fit(&painter, badge_x, y, "latest", &small, LATEST, rev_limit);
+                    badge_x = badge_fit(
+                        &painter,
+                        badge_x,
+                        y,
+                        latest_label,
+                        &small,
+                        LATEST,
+                        rev_limit,
+                    );
                     badges += 1;
                 }
                 if node.state == "dead" {
-                    badge_x = badge_fit(&painter, badge_x, y, "dead", &small, DEAD, rev_limit);
+                    badge_x = badge_fit(&painter, badge_x, y, dead_label, &small, DEAD, rev_limit);
                     badges += 1;
                 }
                 if badges > 0 {
@@ -1330,7 +1439,12 @@ fn list(ui: &mut egui::Ui, state: &mut HistoryState, visible: &[usize], height: 
                     // revision carries, including the tags behind a `+N`.
                     let mut names = Vec::new();
                     if let Some(label) = branch_labels[index].as_deref() {
-                        names.push(format!("branch: {label}"));
+                        names.push(trf!(
+                            lang,
+                            "branch: {label}",
+                            "分支：{label}",
+                            label = label
+                        ));
                     }
                     names.extend(tags.iter().cloned());
                     if !names.is_empty()
@@ -1560,16 +1674,16 @@ fn draw_lanes(
 
 /// The draggable panel can be shorter than the details, especially with the tag list
 /// expanded, so the whole body scrolls to keep the Diff and Compare buttons reachable.
-fn details(ui: &mut egui::Ui, state: &mut HistoryState) {
+fn details(ui: &mut egui::Ui, state: &mut HistoryState, lang: Language) {
     egui::ScrollArea::vertical()
         .id_salt("file_history_details_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| details_body(ui, state));
+        .show(ui, |ui| details_body(ui, state, lang));
 }
 
-fn details_body(ui: &mut egui::Ui, state: &mut HistoryState) {
+fn details_body(ui: &mut egui::Ui, state: &mut HistoryState, lang: Language) {
     let Some(index) = state.selected else {
-        ui.label("Select a revision.");
+        ui.label(tr(lang, "Select a revision.", "请选择一个修订版本。"));
         return;
     };
     let Some(node) = state.history.revisions.get(index).cloned() else {
@@ -1577,14 +1691,22 @@ fn details_body(ui: &mut egui::Ui, state: &mut HistoryState) {
     };
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(format!("Revision {}", node.revision)).heading());
+        ui.label(
+            egui::RichText::new(trf!(
+                lang,
+                "Revision {revision}",
+                "修订版本 {revision}",
+                revision = node.revision
+            ))
+            .heading(),
+        );
         if let Some((tag, more)) = shown_tag(&node.tags) {
             ui.label(egui::RichText::new(tag).small().color(REV_TEXT));
             if more > 0 {
                 let label = if state.tags_expanded {
-                    "Show less".to_string()
+                    tr(lang, "Show less", "收起").to_string()
                 } else {
-                    format!("+{more} more")
+                    trf!(lang, "+{more} more", "还有 {more} 个", more = more)
                 };
                 if ui.small_button(label).clicked() {
                     state.tags_expanded = !state.tags_expanded;
@@ -1597,7 +1719,11 @@ fn details_body(ui: &mut egui::Ui, state: &mut HistoryState) {
                 ui.label(egui::RichText::new(label).small().color(BRANCH));
             }
         } else {
-            ui.label(egui::RichText::new("trunk").small().color(MUTED));
+            ui.label(
+                egui::RichText::new(tr(lang, "trunk", "主干"))
+                    .small()
+                    .color(MUTED),
+            );
         }
     });
 
@@ -1622,9 +1748,17 @@ fn details_body(ui: &mut egui::Ui, state: &mut HistoryState) {
     );
     ui.horizontal(|ui| {
         if node.state.is_empty() {
-            ui.label(egui::RichText::new("state unknown").small().color(MUTED));
+            ui.label(
+                egui::RichText::new(tr(lang, "state unknown", "状态未知"))
+                    .small()
+                    .color(MUTED),
+            );
         } else if node.state == "dead" {
-            ui.label(egui::RichText::new("dead").small().color(DEAD));
+            ui.label(
+                egui::RichText::new(tr(lang, "dead", "已移除"))
+                    .small()
+                    .color(DEAD),
+            );
         } else {
             ui.label(egui::RichText::new(&node.state).small().color(MUTED));
         }
@@ -1653,24 +1787,33 @@ fn details_body(ui: &mut egui::Ui, state: &mut HistoryState) {
         });
 
     ui.separator();
-    let compare_label = state
-        .pair()
-        .map(|(older, newer)| format!("Compare {older} → {newer}"));
+    let compare_label = state.pair().map(|(older, newer)| {
+        trf!(
+            lang,
+            "Compare {older} → {newer}",
+            "比较 {older} → {newer}",
+            older = older,
+            newer = newer
+        )
+    });
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Copy revision").clicked() {
+        if ui
+            .button(tr(lang, "Copy revision", "复制修订版本"))
+            .clicked()
+        {
             ui.ctx().copy_text(node.revision.clone());
         }
         if let Some(label) = compare_label {
             if ui.button(label).clicked() {
                 state.compare_selected();
             }
-        } else if ui.button("Diff…").clicked() {
+        } else if ui.button(tr(lang, "Diff…", "差异…")).clicked() {
             state.set_diff_open(true);
         }
     });
 }
 
-fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
+fn diff(ui: &mut egui::Ui, state: &mut HistoryState, lang: Language) {
     let generation = state.diff_generation;
     let focus_id = match state.diff_model.as_ref() {
         Some(model) => Some(state.diff_view.begin(ui, model, generation)),
@@ -1686,7 +1829,7 @@ fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
         let right_side = state.diff_right.clone();
         let demo = state.demo;
         let loading = state.diff_loading;
-        let error = state.diff_error.clone();
+        let error = diff_error_text(&state.diff_error, lang);
         let view = &mut state.diff_view;
         let model = state.diff_model.as_ref();
 
@@ -1714,6 +1857,7 @@ fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
             history,
             !demo,
             left_zone.width().clamp(96.0, 120.0),
+            lang,
         ) {
             picked_left = Some(side);
         }
@@ -1732,14 +1876,14 @@ fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         if let Some(model) = model {
-            DiffView::copy_menu(&mut right_ui, model);
+            DiffView::copy_menu(&mut right_ui, model, lang);
         }
-        if right_ui.button("Reload").clicked() {
+        if right_ui.button(tr(lang, "Reload", "重新加载")).clicked() {
             reload = true;
         }
         if error.is_empty() {
             if let Some(model) = model {
-                view.status(&mut right_ui, model);
+                view.status(&mut right_ui, model, lang);
             }
         }
 
@@ -1756,12 +1900,17 @@ fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
                 history,
                 !demo,
                 combo_w,
+                lang,
             ) {
                 picked_right = Some(side);
             }
             if loading {
                 ui.spinner();
-                ui.label(egui::RichText::new("Loading…").small().color(MUTED));
+                ui.label(
+                    egui::RichText::new(tr(lang, "Loading…", "正在加载…"))
+                        .small()
+                        .color(MUTED),
+                );
             }
             if !error.is_empty() {
                 ui.add(
@@ -1772,7 +1921,7 @@ fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
             }
             if changes && ui.available_width() >= 96.0 {
                 let model = model.expect("the change buttons need a model");
-                view.navigation(ui, model, focus_id.expect("a model has a focus id"));
+                view.navigation(ui, model, focus_id.expect("a model has a focus id"), lang);
             }
         });
     }
@@ -1789,18 +1938,18 @@ fn diff(ui: &mut egui::Ui, state: &mut HistoryState) {
 
     if state.diff_model.is_none() {
         if state.diff_loading {
-            ui.label("Loading diff…");
+            ui.label(tr(lang, "Loading diff…", "正在加载差异…"));
         } else if state.diff_error.is_empty() {
-            ui.label("No changes.");
+            ui.label(tr(lang, "No changes.", "没有变化。"));
         } else {
-            ui.label("No diff available.");
+            ui.label(tr(lang, "No diff available.", "没有可用的差异。"));
         }
         return;
     }
     if let Some(model) = &state.diff_model {
         state
             .diff_view
-            .show_body(ui, model, focus_id.expect("a model has a focus id"));
+            .show_body(ui, model, focus_id.expect("a model has a focus id"), lang);
     }
 }
 
@@ -1814,10 +1963,11 @@ fn version_combo(
     history: &History,
     enabled: bool,
     width: f32,
+    lang: Language,
 ) -> Option<Side> {
     let mut picked = None;
     let text = match side {
-        Side::WorkingCopy => "local".to_string(),
+        Side::WorkingCopy => tr(lang, "local", "本地").to_string(),
         Side::Revision(revision) => revision.clone(),
     };
     ui.add_enabled_ui(enabled, |ui| {
@@ -1826,7 +1976,10 @@ fn version_combo(
             .width(width)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(*side == Side::WorkingCopy, "Local file")
+                    .selectable_label(
+                        *side == Side::WorkingCopy,
+                        tr(lang, "Local file", "本地文件"),
+                    )
                     .clicked()
                 {
                     picked = Some(Side::WorkingCopy);
@@ -1901,7 +2054,7 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ui| toolbar(ui, state, &mut action),
+            |ui| toolbar(ui, state, &mut action, Language::En),
         );
         output.textures_delta.clear();
         shape_texts(&output)
@@ -1915,7 +2068,7 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(1000.0, 600.0),
         ));
-        let mut output = crate::app::ui::test_run(&ctx, input, |ui| diff(ui, state));
+        let mut output = crate::app::ui::test_run(&ctx, input, |ui| diff(ui, state, Language::En));
         output.textures_delta.clear();
         shape_texts(&output)
     }
@@ -1931,7 +2084,7 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ui| details(ui, state),
+            |ui| details(ui, state, Language::En),
         );
         output.textures_delta.clear();
         shape_texts(&output)
@@ -1985,7 +2138,7 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(920.0, 650.0),
         ));
-        let output = crate::app::ui::test_run(&ctx, input, |ui| body(ui, state));
+        let output = crate::app::ui::test_run(&ctx, input, |ui| body(ui, state, Language::En));
         painted_texts(&output)
     }
 
@@ -2005,7 +2158,7 @@ mod tests {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    list(ui, state, &visible, 500.0);
+                    list(ui, state, &visible, 500.0, Language::En);
                 });
             },
         );
@@ -2024,7 +2177,7 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(1000.0, 600.0),
         ));
-        let output = crate::app::ui::test_run(&ctx, input, |ui| diff(ui, state));
+        let output = crate::app::ui::test_run(&ctx, input, |ui| diff(ui, state, Language::En));
 
         fn walk(
             shape: &egui::Shape,
@@ -2395,7 +2548,7 @@ mod tests {
 
         let mut action = None;
         crate::app::ui::test_run(&ctx, input, |ui| {
-            action = show(ui.ctx(), &mut state, &[], false, false);
+            action = show(ui.ctx(), &mut state, &[], false, false, Language::En);
         });
 
         assert!(
@@ -2413,7 +2566,7 @@ mod tests {
         let input = close_requested_input(egui::vec2(1100.0, 650.0));
 
         crate::app::ui::test_run(&ctx, input, |ui| {
-            let _ = show(ui.ctx(), &mut state, &[], false, false);
+            let _ = show(ui.ctx(), &mut state, &[], false, false, Language::En);
         });
 
         assert!(!state.diff_open, "the diff must close when its window does");
@@ -2440,7 +2593,7 @@ mod tests {
         ));
 
         crate::app::ui::test_run(&ctx, input, |ui| {
-            let _ = show_diff(ui.ctx(), &mut state, &[], false, false);
+            let _ = show_diff(ui.ctx(), &mut state, &[], false, false, Language::En);
         });
 
         let diff_shown = ctx.memory(|m| m.areas().is_visible(&window_layer(diff_viewport_id())));
@@ -2468,7 +2621,7 @@ mod tests {
 
         let mut action = None;
         crate::app::ui::test_run(&ctx, input, |ui| {
-            action = show_diff(ui.ctx(), &mut state, &[], false, false);
+            action = show_diff(ui.ctx(), &mut state, &[], false, false, Language::En);
         });
 
         assert!(
@@ -2491,7 +2644,7 @@ mod tests {
         // A normal run keeps the diff window warm from the first frame. That pass must
         // not look like an opened window: no preview may start before the user asks.
         crate::app::ui::test_run(&ctx, input, |ui| {
-            let _ = show(ui.ctx(), &mut state, &[], true, false);
+            let _ = show(ui.ctx(), &mut state, &[], true, false, Language::En);
         });
 
         assert!(!state.diff_open, "prewarming must not open the window");
@@ -2575,7 +2728,7 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(1000.0, 600.0),
         ));
-        let output = crate::app::ui::test_run(&ctx, input, |ui| diff(ui, &mut state));
+        let output = crate::app::ui::test_run(&ctx, input, |ui| diff(ui, &mut state, Language::En));
 
         fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
@@ -2775,7 +2928,7 @@ mod tests {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    list(ui, &mut state, &visible, 500.0);
+                    list(ui, &mut state, &visible, 500.0, Language::En);
                 });
             },
         );
@@ -3019,7 +3172,8 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| list(ui, &mut state, &visible, 500.0));
+            egui::CentralPanel::default()
+                .show(ui, |ui| list(ui, &mut state, &visible, 500.0, Language::En));
         });
         output.textures_delta.clear();
 

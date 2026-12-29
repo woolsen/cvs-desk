@@ -3,6 +3,7 @@
 use cvsdesk::cvs::Cmd;
 
 use super::DialogAction;
+use crate::app::i18n::{tr, trf, Language};
 
 /// What a confirmed window runs. The window itself only draws the fields it was given.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -17,6 +18,7 @@ pub(crate) enum ConfirmAction {
 const SHOWN_NAMES: usize = 12;
 
 /// `counted(1, "file")` is "1 file", `counted(2, "item")` is "2 items".
+#[cfg(test)]
 pub(crate) fn counted(count: usize, unit: &str) -> String {
     format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
@@ -27,6 +29,7 @@ pub(crate) fn show(
     message: &str,
     confirm_label: &str,
     names: &[String],
+    lang: Language,
 ) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
@@ -43,15 +46,21 @@ pub(crate) fn show(
                 ui.label(egui::RichText::new(name).monospace().small());
             }
             if names.len() > SHOWN_NAMES {
+                let more = names.len() - SHOWN_NAMES;
                 ui.label(
-                    egui::RichText::new(format!("… and {} more", names.len() - SHOWN_NAMES))
-                        .small()
-                        .weak(),
+                    egui::RichText::new(trf!(
+                        lang,
+                        "… and {more} more",
+                        "……以及另外 {more} 项",
+                        more = more
+                    ))
+                    .small()
+                    .weak(),
                 );
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(lang, "Cancel", "取消")).clicked() {
                     action = Some(DialogAction::Close);
                 }
                 let confirm = egui::Button::new(
@@ -112,6 +121,7 @@ mod tests {
                 view.message,
                 view.confirm_label,
                 view.names,
+                Language::En,
             );
         });
         (output, action)

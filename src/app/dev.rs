@@ -27,6 +27,9 @@ pub(crate) struct DevStartup {
     pub(crate) about: bool,
     /// Open the Software Update window on a made-up release.
     pub(crate) update: bool,
+    /// Show the window in this language for this run only, without touching settings.
+    /// A development check uses it to photograph or inspect the Chinese window.
+    pub(crate) lang: Option<super::Language>,
 }
 
 /// A release build has no development switches.

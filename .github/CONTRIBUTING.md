@@ -61,6 +61,9 @@ cargo run -- --show-about
 cargo run -- --font-info
 ```
 
+Add `--lang zh-CN` to any of those commands to inspect the Chinese window without changing
+saved settings; `--lang en` selects English. The switch exists only in development builds.
+
 Set `TMP` and `TEMP` to a fictional folder before the commands (in PowerShell, set
 `$env:TMP` and `$env:TEMP`). A screenshot run opens the generated sample working copy and
 ignores the folder this machine opened last, so no account name or real path appears in an
@@ -77,7 +80,14 @@ Run `cargo fmt` before sending a pull request. CI also runs `cargo fmt --check`,
 - `src/client/` holds the CVS protocol and working-copy implementation used by the `cvs`
   program.
 - `src/app/` is the egui window. Keep it a thin layer; do not put rules there.
-- UI text is English. Do not add another language until the project has a translation layer.
+- The window speaks English and Simplified Chinese. User-visible text must go through the
+  desktop app's `tr(...)`/`trf!(...)` helpers or a `Notice`; do not pass raw English literals
+  to egui text widgets. `tests/ui_text_guard.rs` rejects new ones. Put a full sentence in
+  each language with named placeholders instead of joining translated fragments.
+- `src/core/` and `src/client/` stay language-neutral: return data, protocol output and
+  errors for the host program to present. The window owns `Language`, the Windows display
+  language check, the language setting and the translation helpers; do not add UI text or
+  platform language code to the library.
 - CVS control files are read through `core::text::decode`, because they may be GBK rather than
   UTF-8.
 - File timestamps are compared as 24-character UTC asctime strings, not as numeric timestamps.

@@ -29,6 +29,7 @@ use cvsdesk::remote::{Found, Listing, Parser, Scan};
 use cvsdesk::server_cache;
 pub(super) use cvsdesk::server_cache::Cache;
 
+use crate::app::i18n::{tr, trf, Language, Notice};
 use crate::app::{App, RemoteState};
 
 /// How many scans may keep running after the folder they were started in is left. Each one
@@ -567,7 +568,7 @@ impl App {
             self.remote_lines.clear();
             self.remote_pending.clear();
             let found = self.scope_counts().1;
-            self.status = format!("Server folder list stopped — {} found", found);
+            self.set_status(server_folders_stopped(found));
             log::info!(
                 target: "cvsdesk::remote",
                 "phase=end result=stopped found={found}"
@@ -578,14 +579,17 @@ impl App {
         if let Some(scan) = self.detached.iter().find(|scan| scan.key == key) {
             scan.token.cancel();
             let found = self.scope_counts().1;
-            self.status = format!("Server folder list stopped — {} found", found);
+            self.set_status(server_folders_stopped(found));
             log::info!(
                 target: "cvsdesk::remote",
                 "phase=end result=stopped detached=true found={found}"
             );
             return;
         }
-        self.status = "Server folder list stopped".into();
+        self.set_status(Notice::tr(
+            "Server folder list stopped",
+            "服务器文件夹列表已停止",
+        ));
     }
 
     /// Take whatever the worker has said so far. Names are merged in small batches while
@@ -693,7 +697,7 @@ impl App {
                 self.remote_lines.clear();
                 self.apply_remote_listing(Listing::default());
                 self.remote_state = RemoteState::Failed;
-                self.status = format!("Server list unavailable: {error}");
+                self.set_status(server_list_unavailable(Some(error)));
             }
             Ok(0) => {
                 let error = error.unwrap_or_default();
@@ -706,7 +710,7 @@ impl App {
                 self.flush_remote_pending();
                 self.apply_remote_partial(&scan.listing);
                 self.remote_state = RemoteState::Failed;
-                self.status = format!("Server list unavailable: {error}");
+                self.set_status(server_list_unavailable(Some(error)));
             }
             Ok(code) => {
                 log::warn!(
@@ -719,7 +723,7 @@ impl App {
                 self.flush_remote_pending();
                 self.apply_remote_partial(&scan.listing);
                 self.remote_state = RemoteState::Failed;
-                self.status = format!("Server list unavailable (cvs returned {})", code);
+                self.set_status(server_list_unavailable_code(*code));
             }
             Err(error) => {
                 log::warn!(
@@ -731,7 +735,7 @@ impl App {
                 self.flush_remote_pending();
                 self.apply_remote_partial(&scan.listing);
                 self.remote_state = RemoteState::Failed;
-                self.status = format!("Server list unavailable: {}", error);
+                self.set_status(server_list_unavailable(Some(error.to_string())));
             }
         }
         self.remote_lines.clear();
@@ -799,10 +803,7 @@ impl App {
             if current && self.remote.is_none() {
                 self.apply_remote_listing(Listing::default());
                 self.remote_state = RemoteState::Failed;
-                self.status = format!(
-                    "Server list unavailable: {}",
-                    finished.error.unwrap_or_default()
-                );
+                self.set_status(server_list_unavailable(finished.error));
             }
         } else {
             self.remember_partial(
@@ -817,17 +818,10 @@ impl App {
                 self.apply_remote_partial(&finished.scan.listing);
                 if !stopped {
                     self.remote_state = RemoteState::Failed;
-                    self.status = format!(
-                        "Server list unavailable: {}",
-                        finished
-                            .error
-                            .unwrap_or_else(|| "the server listing stopped".into())
-                    );
+                    self.set_status(server_list_unavailable(finished.error));
                 } else {
-                    self.status = format!(
-                        "Server folder list stopped — {} found",
-                        self.scope_counts().1
-                    );
+                    let found = self.scope_counts().1;
+                    self.set_status(server_folders_stopped(found));
                 }
             }
         }
@@ -917,10 +911,8 @@ impl App {
         self.anchor = anchor.and_then(|name| self.rows.iter().position(|row| row.name == name));
         self.order_dirty = true;
         self.counts = self.count_states();
-        self.status = format!(
-            "{} file(s) in this folder",
-            self.rows.iter().filter(|row| !row.is_dir).count()
-        );
+        let files = self.rows.iter().filter(|row| !row.is_dir).count();
+        self.set_status(file_count_notice(files));
         self.remote_found = listing.files.len() + listing.dirs.len();
         self.remote_pending.clear();
         self.remote_parser = None;
@@ -1092,13 +1084,13 @@ impl App {
     }
 
     /// What the server-name tooltip says about the cache.
-    pub(super) fn remote_cache_note(&self) -> String {
+    pub(super) fn remote_cache_note(&self, lang: Language) -> String {
         let key = server_cache::key(&self.root, &self.repository);
         let Some(entry) = self.remote_cache.peek(&key) else {
             return String::new();
         };
         let now = server_cache::now();
-        let age = format_age(entry.age(now));
+        let age = format_age(entry.age(now), lang);
         let checking = self.remote.as_ref().is_some_and(|loader| loader.key == key)
             || self
                 .detached
@@ -1106,14 +1098,34 @@ impl App {
                 .any(|scan| scan.key == key && scan.accept);
         if entry.files_complete {
             if entry.is_fresh(now) && !checking {
-                format!("Saved names read {age}. Refresh server list to read them again.")
+                trf!(
+                    lang,
+                    "Saved names read {age}. Refresh server list to read them again.",
+                    "已读取缓存的名称（{age}）。刷新服务器列表可重新读取。",
+                    age = age
+                )
             } else {
-                format!("Saved names read {age}; checking the server now.")
+                trf!(
+                    lang,
+                    "Saved names read {age}; checking the server now.",
+                    "已读取缓存的名称（{age}）；正在检查服务器。",
+                    age = age
+                )
             }
         } else if entry.age(now) <= PARTIAL_SECONDS && !checking {
-            format!("Partial saved names read {age}. Refresh server list to read the rest.")
+            trf!(
+                lang,
+                "Partial saved names read {age}. Refresh server list to read the rest.",
+                "已读取部分缓存的名称（{age}）。刷新服务器列表可读取其余内容。",
+                age = age
+            )
         } else {
-            format!("Partial saved names read {age}; checking the server now.")
+            trf!(
+                lang,
+                "Partial saved names read {age}; checking the server now.",
+                "已读取部分缓存的名称（{age}）；正在检查服务器。",
+                age = age
+            )
         }
     }
 
@@ -1180,24 +1192,81 @@ fn is_missing_module(error: &str) -> bool {
 }
 
 /// "just now", "3 minutes ago", "2 hours ago", "4 days ago".
-fn format_age(seconds: u64) -> String {
+fn format_age(seconds: u64, lang: Language) -> String {
     if seconds < 60 {
-        "just now".to_string()
+        tr(lang, "just now", "刚刚").to_string()
     } else if seconds < 60 * 60 {
-        age_unit(seconds / 60, "minute")
+        age_unit(seconds / 60, lang, "minute", "minutes", "分钟")
     } else if seconds < 24 * 60 * 60 {
-        age_unit(seconds / 3600, "hour")
+        age_unit(seconds / 3600, lang, "hour", "hours", "小时")
     } else {
-        age_unit(seconds / 86_400, "day")
+        age_unit(seconds / 86_400, lang, "day", "days", "天")
     }
 }
 
-fn age_unit(value: u64, name: &str) -> String {
-    if value == 1 {
-        format!("1 {name} ago")
-    } else {
-        format!("{value} {name}s ago")
+fn age_unit(
+    value: u64,
+    lang: Language,
+    one: &'static str,
+    many: &'static str,
+    zh: &'static str,
+) -> String {
+    match lang {
+        Language::En if value == 1 => format!("1 {one} ago"),
+        Language::En => format!("{value} {many} ago"),
+        Language::ZhHans => format!("{value} {zh} 前"),
     }
+}
+
+fn server_folders_stopped(found: usize) -> Notice {
+    Notice::new(move |lang| {
+        trf!(
+            lang,
+            "Server folder list stopped — {found} found",
+            "服务器文件夹列表已停止——已找到 {found} 项",
+            found = found
+        )
+    })
+}
+
+fn server_list_unavailable(error: Option<String>) -> Notice {
+    Notice::new(move |lang| match &error {
+        Some(error) if error != "the server listing stopped" => trf!(
+            lang,
+            "Server list unavailable: {error}",
+            "服务器列表不可用：{error}",
+            error = error
+        ),
+        _ => tr(
+            lang,
+            "Server list unavailable: the server listing stopped",
+            "服务器列表不可用：服务器列表读取已停止",
+        )
+        .to_string(),
+    })
+}
+
+fn server_list_unavailable_code(code: i32) -> Notice {
+    Notice::new(move |lang| {
+        trf!(
+            lang,
+            "Server list unavailable (cvs returned {code})",
+            "服务器列表不可用（cvs 返回 {code}）",
+            code = code
+        )
+    })
+}
+
+fn file_count_notice(files: usize) -> Notice {
+    Notice::new(move |lang| match lang {
+        Language::En if files == 1 => trf!(lang, "1 file in this folder", "此文件夹中有 1 个文件"),
+        _ => trf!(
+            lang,
+            "{count} files in this folder",
+            "此文件夹中有 {count} 个文件",
+            count = files
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -1322,9 +1391,9 @@ mod tests {
         assert_eq!(app.remote_state, RemoteState::Stopped);
         assert!(app.rows.iter().any(|row| row.name == "keep.txt"));
         assert!(
-            app.status.contains("stopped"),
+            app.status_text().contains("stopped"),
             "the status bar must say the list is partial: {}",
-            app.status
+            app.status_text()
         );
     }
 
@@ -1642,7 +1711,10 @@ mod tests {
         app.remote_state = RemoteState::Loading;
         app.remote_found = 123;
 
-        assert_eq!(app.remote_status_label(), "Checking server… 123 found");
+        assert_eq!(
+            app.remote_status_label(Language::En),
+            "Checking server… 123 found"
+        );
     }
 
     #[test]
@@ -1655,7 +1727,10 @@ mod tests {
         }]);
         app.remote_state = RemoteState::Stopped;
 
-        assert_eq!(app.remote_status_label(), "1 on server (partial)");
+        assert_eq!(
+            app.remote_status_label(Language::En),
+            "1 on server (partial)"
+        );
     }
 
     #[test]
@@ -1905,7 +1980,7 @@ mod tests {
         app.apply_files_only(&scan, stored);
 
         assert_eq!(app.remote_state, RemoteState::Ready);
-        assert!(!app.status.contains("Refresh"));
+        assert!(!app.status_text().contains("Refresh"));
         assert!(app
             .rows
             .iter()
@@ -2255,16 +2330,18 @@ mod tests {
             None,
         );
 
-        assert!(app.remote_cache_note().contains("2 minutes ago"));
+        assert!(app
+            .remote_cache_note(Language::En)
+            .contains("2 minutes ago"));
     }
 
     #[test]
     fn the_age_is_written_in_the_largest_useful_unit() {
-        assert_eq!(format_age(10), "just now");
-        assert_eq!(format_age(120), "2 minutes ago");
-        assert_eq!(format_age(3600), "1 hour ago");
-        assert_eq!(format_age(3 * 3600), "3 hours ago");
-        assert_eq!(format_age(4 * 86_400), "4 days ago");
+        assert_eq!(format_age(10, Language::En), "just now");
+        assert_eq!(format_age(120, Language::En), "2 minutes ago");
+        assert_eq!(format_age(3600, Language::En), "1 hour ago");
+        assert_eq!(format_age(3 * 3600, Language::En), "3 hours ago");
+        assert_eq!(format_age(4 * 86_400, Language::En), "4 days ago");
     }
 
     #[test]

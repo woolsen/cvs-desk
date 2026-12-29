@@ -19,6 +19,8 @@ use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
 use crate::app::files::{Filters, SortKey};
+pub(crate) use crate::app::i18n::Language;
+use crate::app::i18n::{trf, Notice};
 #[cfg(debug_assertions)]
 use crate::app::shot::ShotJob;
 
@@ -26,6 +28,7 @@ mod actions;
 mod dev;
 mod dialogs;
 mod files;
+mod i18n;
 mod nav;
 mod remote;
 mod shell;
@@ -65,12 +68,24 @@ pub(super) enum RemoteState {
 }
 
 impl OutputKind {
-    fn title(self) -> &'static str {
+    fn title(self, lang: i18n::Language) -> &'static str {
+        use i18n::tr;
         match self {
-            OutputKind::Console => "Console",
-            OutputKind::Status => "Status",
-            OutputKind::Annotate => "Annotate",
-            OutputKind::Editors => "Editors & Watchers",
+            OutputKind::Console => tr(lang, "Console", "控制台"),
+            OutputKind::Status => tr(lang, "Status", "状态"),
+            OutputKind::Annotate => tr(lang, "Annotate", "逐行标注"),
+            OutputKind::Editors => tr(lang, "Editors & Watchers", "编辑者与监视者"),
+        }
+    }
+
+    /// A stable id for egui state: the visible title changes with the language, but the
+    /// pane's selection and focus must survive a language switch.
+    fn key(self) -> &'static str {
+        match self {
+            OutputKind::Console => "console",
+            OutputKind::Status => "status",
+            OutputKind::Annotate => "annotate",
+            OutputKind::Editors => "editors",
         }
     }
 }
@@ -288,10 +303,15 @@ pub(crate) struct App {
     /// it is there, and while it is there the console stops following new output.
     output_selection: Option<String>,
     prefs: Prefs,
+    /// The interface language last saved by the user, or the Windows display language on
+    /// a first start. Changing it re-renders every stored notice on the next frame.
+    lang: i18n::Language,
     dialog: Option<Dialog>,
     /// The update window's run, when it is open or an update waits for its restart.
     update: Option<update::Job>,
-    status: String,
+    /// Data for the status bar, never a pre-rendered sentence, so a language change also
+    /// changes a message that is already on screen.
+    status: Option<i18n::Notice>,
     /// Set when the user stops a running command, so its killed exit code is not
     /// reported as an error.
     stop_requested: bool,
@@ -424,6 +444,15 @@ impl App {
         let filters = Filters::from_view(&prefs.view);
         let sort = SortKey::from_token(&prefs.view.sort);
         let sort_asc = prefs.view.sort_ascending;
+        // A development switch wins for this run only, then a saved choice, then the
+        // Windows display language.
+        #[cfg(debug_assertions)]
+        let forced_lang = dev.lang;
+        #[cfg(not(debug_assertions))]
+        let forced_lang: Option<Language> = None;
+        let lang = forced_lang
+            .or_else(i18n::load_saved_language)
+            .unwrap_or_else(Language::system_ui);
 
         let mut app = Self {
             address: dir.display().to_string(),
@@ -497,9 +526,10 @@ impl App {
             output: OutputKind::Console,
             output_selection: None,
             prefs,
+            lang,
             dialog: None,
             update: None,
-            status: String::new(),
+            status: None,
             stop_requested: false,
             #[cfg(debug_assertions)]
             shot: dev.shot.clone().map(|p| ShotJob {
@@ -510,10 +540,17 @@ impl App {
             }),
         };
         app.reload();
-        app.runner.lines.push("CVS Desk ready.".into());
+        let lang = app.lang;
         app.runner
             .lines
-            .push(format!("Folder: {}", app.dir.display()));
+            .push(i18n::tr(lang, "CVS Desk ready.", "CVS Desk 已就绪。").to_string());
+        let folder = app.dir.display().to_string();
+        app.runner.lines.push(trf!(
+            lang,
+            "Folder: {folder}",
+            "文件夹：{folder}",
+            folder = folder
+        ));
         #[cfg(debug_assertions)]
         if dev.history {
             let log: Vec<String> = demo::SAMPLE_LOG.lines().map(|l| l.to_string()).collect();
@@ -525,7 +562,10 @@ impl App {
                 "1.5".into(),
                 history,
             ))));
-            app.status = "File History of a saved cvs log reply".into();
+            app.set_status(Notice::tr(
+                "File History of a saved cvs log reply",
+                "来自已保存 cvs log 回复的文件历史",
+            ));
         }
         #[cfg(debug_assertions)]
         if dev.diff {
@@ -538,7 +578,10 @@ impl App {
                 "1.5".into(),
                 history,
             ))));
-            app.status = "Diff of a saved cvs log reply".into();
+            app.set_status(Notice::tr(
+                "Diff of a saved cvs log reply",
+                "来自已保存 cvs log 回复的差异",
+            ));
         }
         #[cfg(debug_assertions)]
         if dev.prefs {
@@ -552,6 +595,7 @@ impl App {
             app.dialog = Some(Dialog::Preferences {
                 tab: 0,
                 draft: Box::new(draft),
+                language: app.lang,
             });
         }
         #[cfg(debug_assertions)]
@@ -584,7 +628,7 @@ impl App {
                 .collect();
             app.dialog = Some(Dialog::Tags(Box::new(TagsState {
                 scope: Vec::new(),
-                scope_label: "sample file main.c".into(),
+                scope_label: i18n::tr(app.lang, "sample file main.c", "示例文件 main.c").into(),
                 tags: cvsdesk::tags::parse_log(&log),
                 name: String::new(),
                 branch: false,
@@ -602,7 +646,10 @@ impl App {
                 focus_name: false,
                 error: String::new(),
             })));
-            app.status = "Tags of a saved cvs log reply".into();
+            app.set_status(Notice::tr(
+                "Tags of a saved cvs log reply",
+                "来自已保存 cvs log 回复的标签",
+            ));
         }
         #[cfg(debug_assertions)]
         if dev.about {
@@ -614,6 +661,21 @@ impl App {
             app.dialog = Some(Dialog::Update);
         }
         app
+    }
+
+    /// Put a structured notice in the status bar. The text is rendered when the bar is
+    /// drawn, so changing the language changes a message that is already there.
+    pub(crate) fn set_status(&mut self, notice: i18n::Notice) {
+        self.status = Some(notice);
+    }
+
+    /// The status bar text in the current language. Empty when nothing has been said.
+    #[cfg(test)]
+    pub(crate) fn status_text(&self) -> String {
+        self.status
+            .as_ref()
+            .map(|notice| notice.text(self.lang))
+            .unwrap_or_default()
     }
 
     // -- reading the folder -------------------------------------------------
@@ -635,7 +697,7 @@ impl App {
         self.order.clear();
         self.order_dirty = true;
         self.counts.clear();
-        self.status = "Reading folder…".into();
+        self.set_status(Notice::tr("Reading folder…", "正在读取文件夹…"));
         self.read_folder(false);
     }
 
@@ -750,7 +812,7 @@ impl App {
                     target: "cvsdesk::folder",
                     "phase=read-end result=worker-vanished"
                 );
-                self.status = "Could not read this folder".into();
+                self.set_status(Notice::tr("Could not read this folder", "无法读取此文件夹"));
             }
             _ => {}
         }
@@ -781,10 +843,18 @@ impl App {
                 self.runner.lines.push(n.clone());
             }
         }
-        self.status = format!(
-            "{} file(s) in this folder",
-            self.rows.iter().filter(|r| !r.is_dir).count()
-        );
+        let files = self.rows.iter().filter(|r| !r.is_dir).count();
+        self.set_status(Notice::new(move |lang| match lang {
+            Language::En if files == 1 => {
+                trf!(lang, "1 file in this folder", "此文件夹中有 1 个文件")
+            }
+            _ => trf!(
+                lang,
+                "{count} files in this folder",
+                "此文件夹中有 {count} 个文件",
+                count = files
+            ),
+        }));
         self.start_remote_listing();
     }
 }

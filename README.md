@@ -55,6 +55,8 @@ to change before 1.0.
 - Built-in `cvs` client with `:pserver:` and `:ext:` support, `.cvspass`, the Windows CVSNT
   password store, `~/.cvsrc`, and Gzip-stream compression.
 - Reads GBK and UTF-8 control files, so Chinese file names work.
+- English and Simplified Chinese interface; the first start follows the Windows display
+  language and a language chosen in Preferences is remembered and applied immediately.
 - Works without a server by opening a generated sample working copy.
 - **Help > Check for Updates** reads the latest release from GitHub, checks the download's
   SHA-256, and installs it: an installed copy runs the release's setup, and a portable copy

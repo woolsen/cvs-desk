@@ -3,39 +3,50 @@
 use cvsdesk::cvs::{self, CommandRequest};
 
 use super::{Dialog, DialogAction};
+use crate::app::i18n::{tr, trf, Language, Notice};
 use crate::app::ui::{typography, wrap};
 use crate::app::{App, OutputKind};
 
-pub(super) fn show(ctx: &egui::Context, text: &mut String, cvsroot: &str) -> Option<DialogAction> {
+pub(super) fn show(
+    ctx: &egui::Context,
+    text: &mut String,
+    cvsroot: &str,
+    lang: Language,
+) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
-    egui::Window::new("Command Line")
+    egui::Window::new(tr(lang, "Command Line", "命令行"))
         .open(&mut open)
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(true)
         .default_width(520.0)
         .show(ctx, |ui| {
-            ui.label("Run a cvs command in this folder:");
+            ui.label(tr(
+                lang,
+                "Run a cvs command in this folder:",
+                "在此文件夹中运行 cvs 命令：",
+            ));
             ui.add(
                 egui::TextEdit::multiline(text)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
             );
             if !cvsroot.is_empty() {
-                wrap::label_in(
-                    ui,
-                    &format!("-d {} and the switches above are added for you", cvsroot),
-                    typography::small(),
-                    true,
+                let note = trf!(
+                    lang,
+                    "-d {root} and the switches above are added for you",
+                    "会自动为你加上 -d {root} 以及上面的全局开关",
+                    root = cvsroot
                 );
+                wrap::label_in(ui, &note, typography::small(), true);
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Run").clicked() {
+                if ui.button(tr(lang, "Run", "运行")).clicked() {
                     action = Some(DialogAction::RunLine);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(lang, "Cancel", "取消")).clicked() {
                     action = Some(DialogAction::Close);
                 }
             });
@@ -52,7 +63,7 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
     };
     let parts = words(&text);
     if parts.is_empty() {
-        app.status = "Enter a cvs command".into();
+        app.set_status(Notice::tr("Enter a cvs command", "请输入 cvs 命令"));
         return;
     }
     // The whole line goes to the project's own client as typed. The window does not

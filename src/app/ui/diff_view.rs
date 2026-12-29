@@ -27,6 +27,7 @@ use egui::{
     Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Modifiers, Rect, Sense, Stroke,
 };
 
+use crate::app::i18n::{tr, trf, Language};
 use crate::app::ui::typography::{self, small_monospace};
 
 // Sampled from IntelliJ Light's diff viewer. They are painted in this order:
@@ -157,13 +158,13 @@ impl DiffView {
             ui.label(egui::RichText::new("→").color(GUTTER_TEXT));
             ui.label(egui::RichText::new(&model.right.title).strong());
             ui.separator();
-            self.navigation(ui, model, focus_id);
-            self.status(ui, model);
+            self.navigation(ui, model, focus_id, Language::En);
+            self.status(ui, model, Language::En);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                Self::copy_menu(ui, model);
+                Self::copy_menu(ui, model, Language::En);
             });
         });
-        self.show_body(ui, model, focus_id);
+        self.show_body(ui, model, focus_id, Language::En);
     }
 
     /// Set up the frame: rebuild the highlight cache and read the keyboard. The
@@ -195,12 +196,18 @@ impl DiffView {
     }
 
     /// The diff body: notices and the two columns, without a header.
-    pub(crate) fn show_body(&mut self, ui: &mut egui::Ui, model: &DiffModel, focus_id: egui::Id) {
-        self.notices(ui, model);
+    pub(crate) fn show_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &DiffModel,
+        focus_id: egui::Id,
+        lang: Language,
+    ) {
+        self.notices(ui, model, lang);
 
         if model.rows.is_empty() {
             if model.notices.is_empty() {
-                ui.label("No changes.");
+                ui.label(tr(lang, "No changes.", "没有变化。"));
             }
             return;
         }
@@ -292,19 +299,23 @@ impl DiffView {
 
                         response.context_menu(|ui| {
                             if let Some(selection) = selection {
-                                if !selection.is_empty() && ui.button("Copy selection").clicked() {
+                                if !selection.is_empty()
+                                    && ui
+                                        .button(tr(lang, "Copy selection", "复制选中内容"))
+                                        .clicked()
+                                {
                                     ui.ctx().copy_text(selection_text(model, selection));
                                     ui.close();
                                 }
                                 ui.separator();
                             }
-                            if ui.button("Copy old line").clicked() {
+                            if ui.button(tr(lang, "Copy old line", "复制旧行")).clicked() {
                                 if let Some(line) = left_line(&model.rows[index]) {
                                     ui.ctx().copy_text(line.text.clone());
                                 }
                                 ui.close();
                             }
-                            if ui.button("Copy new line").clicked() {
+                            if ui.button(tr(lang, "Copy new line", "复制新行")).clicked() {
                                 if let Some(line) = right_line(&model.rows[index]) {
                                     ui.ctx().copy_text(line.text.clone());
                                 }
@@ -376,7 +387,7 @@ impl DiffView {
 
         if overview_w > 0.0 {
             if let Some(view) = viewport {
-                self.overview(&mut body, model, body_rect, row_h, view);
+                self.overview(&mut body, model, body_rect, row_h, view, lang);
             }
         }
     }
@@ -595,14 +606,20 @@ impl DiffView {
     }
 
     /// The Prev/Next controls. The caller places them in its own header row.
-    pub(crate) fn navigation(&mut self, ui: &mut egui::Ui, model: &DiffModel, focus_id: egui::Id) {
+    pub(crate) fn navigation(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &DiffModel,
+        focus_id: egui::Id,
+        lang: Language,
+    ) {
         if model.hunks.is_empty() {
             return;
         }
         let mut target = None;
         if ui
-            .small_button("Prev")
-            .on_hover_text("Previous change")
+            .small_button(tr(lang, "Prev", "上一处"))
+            .on_hover_text(tr(lang, "Previous change", "上一处更改"))
             .clicked()
         {
             let current = self
@@ -613,8 +630,8 @@ impl DiffView {
             ui.ctx().memory_mut(|memory| memory.request_focus(focus_id));
         }
         if ui
-            .small_button("Next")
-            .on_hover_text("Next change")
+            .small_button(tr(lang, "Next", "下一处"))
+            .on_hover_text(tr(lang, "Next change", "下一处更改"))
             .clicked()
         {
             let current = self
@@ -631,20 +648,27 @@ impl DiffView {
 
     /// The change count, or the no-changes note. The history window puts it beside
     /// Reload and Copy; the test header puts it after the navigation buttons.
-    pub(crate) fn status(&self, ui: &mut egui::Ui, model: &DiffModel) {
+    pub(crate) fn status(&self, ui: &mut egui::Ui, model: &DiffModel, lang: Language) {
         // A right-to-left row already places the label's box at the right edge. Asking
         // for the default right alignment would move the galley right by its own width,
         // on top of the next button, so the text is placed from the box's left edge.
         let label = if !model.hunks.is_empty() {
             let changes = model.hunks.len();
-            let text = format!(
-                "{changes} difference{}",
-                if changes == 1 { "" } else { "s" }
-            );
+            let text = match lang {
+                Language::En if changes == 1 => {
+                    trf!(lang, "1 difference", "1 处差异")
+                }
+                _ => trf!(
+                    lang,
+                    "{changes} differences",
+                    "{changes} 处差异",
+                    changes = changes
+                ),
+            };
             egui::Label::new(egui::RichText::new(text).small().color(DIFF_COUNT))
         } else if model.stats.added == 0 && model.stats.removed == 0 && model.notices.is_empty() {
             egui::Label::new(
-                egui::RichText::new("No changes.")
+                egui::RichText::new(tr(lang, "No changes.", "没有变化。"))
                     .small()
                     .color(GUTTER_TEXT),
             )
@@ -655,26 +679,58 @@ impl DiffView {
     }
 
     /// The Copy menu: both complete versions, whichever way the diff is scrolled.
-    pub(crate) fn copy_menu(ui: &mut egui::Ui, model: &DiffModel) {
-        ui.menu_button("Copy", |ui| {
-            if ui.button("Old version").clicked() {
+    pub(crate) fn copy_menu(ui: &mut egui::Ui, model: &DiffModel, lang: Language) {
+        ui.menu_button(tr(lang, "Copy", "复制"), |ui| {
+            if ui.button(tr(lang, "Old version", "旧版本")).clicked() {
                 ui.ctx().copy_text(model.left.text.clone());
                 ui.close();
             }
-            if ui.button("New version").clicked() {
+            if ui.button(tr(lang, "New version", "新版本")).clicked() {
                 ui.ctx().copy_text(model.right.text.clone());
                 ui.close();
             }
         });
     }
 
-    fn notices(&self, ui: &mut egui::Ui, model: &DiffModel) {
+    fn notices(&self, ui: &mut egui::Ui, model: &DiffModel, lang: Language) {
         for notice in &model.notices {
             let color = match notice {
                 Notice::Binary | Notice::TooLarge => NOTICE_BAD,
                 _ => NOTICE,
             };
-            ui.label(egui::RichText::new(notice.message()).small().color(color));
+            let text = match notice {
+                Notice::Binary => tr(
+                    lang,
+                    "Binary files cannot be shown as text.",
+                    "二进制文件无法以文本方式显示。",
+                ),
+                Notice::TooLarge => tr(
+                    lang,
+                    "This file is too large to compare in the window.",
+                    "此文件过大，无法在窗口中比较。",
+                ),
+                Notice::EncodingDiffers => tr(
+                    lang,
+                    "The two versions use different text encodings.",
+                    "两个版本使用不同的文本编码。",
+                ),
+                Notice::BomDiffers => tr(
+                    lang,
+                    "One version starts with a byte-order mark and the other does not.",
+                    "其中一个版本以字节顺序标记开头，另一个没有。",
+                ),
+                Notice::LineEndingsDiffer => tr(
+                    lang,
+                    "The content is the same, but the line endings differ.",
+                    "内容相同，但换行符不同。",
+                ),
+                Notice::DecodeLossy => tr(
+                    lang,
+                    "Some bytes could not be decoded; the text may be incomplete.",
+                    "部分字节无法解码；文本可能不完整。",
+                ),
+            };
+            ui.label(egui::RichText::new(text).small().color(color));
         }
     }
 
@@ -691,6 +747,7 @@ impl DiffView {
         body_rect: Rect,
         row_h: f32,
         viewport: Rect,
+        lang: Language,
     ) {
         let total_h = model.rows.len() as f32 * row_h;
         if total_h <= 0.0 {
@@ -744,7 +801,11 @@ impl DiffView {
             }
         }
         if response.hovered() {
-            response.show_tooltip_text("Click or drag to jump to a change");
+            response.show_tooltip_text(tr(
+                lang,
+                "Click or drag to jump to a change",
+                "点击或拖动以跳转到某处更改",
+            ));
         }
     }
 }

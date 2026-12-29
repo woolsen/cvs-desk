@@ -168,6 +168,15 @@ fn main() -> eframe::Result<()> {
             // photograph it without asking GitHub anything.
             #[cfg(debug_assertions)]
             "--show-update" => dev.update = true,
+            // Show the window in English or Simplified Chinese for this run only, so a
+            // check can inspect the Chinese window without changing saved settings.
+            #[cfg(debug_assertions)]
+            "--lang" => {
+                if i + 1 < args.len() {
+                    dev.lang = app::Language::from_token(&args[i + 1]);
+                    i += 1;
+                }
+            }
             // Print which system fonts the window would use, then exit. Useful on a
             // machine where the text does not look native.
             #[cfg(debug_assertions)]

@@ -867,6 +867,25 @@ mod tests {
     }
 
     #[test]
+    fn saving_the_other_settings_keeps_a_key_owned_by_the_window() {
+        let mut table: Table = "P_Language = \"zh-CN\"\n"
+            .parse()
+            .expect("a settings table with a window-owned key");
+        let mut p = Prefs::default();
+        p.user = "ann".into();
+        p.write_into(&mut table);
+        assert_eq!(
+            table.get("P_Language").and_then(|value| value.as_str()),
+            Some("zh-CN"),
+            "saving connection settings must not drop the interface language"
+        );
+        assert_eq!(
+            table.get("P_User").and_then(|value| value.as_str()),
+            Some("ann")
+        );
+    }
+
+    #[test]
     fn the_settings_name_no_external_viewer() {
         let text = Prefs::default().to_toml();
         assert!(

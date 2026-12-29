@@ -8,6 +8,7 @@ use cvsdesk::cvs_client::passfile;
 use cvsdesk::cvs_client::root::{Method, Root};
 
 use super::{Dialog, DialogAction};
+use crate::app::i18n::{tr, Language, Notice};
 use crate::app::ui::typography::small_monospace;
 use crate::app::ui::wrap;
 use crate::app::{App, LoginPurpose, OutputKind, RetryAfterLogin};
@@ -49,7 +50,10 @@ impl CredentialsState {
 /// Open the credentials for the working copy on screen.
 pub(crate) fn open_current(app: &mut App) {
     if app.dialog.is_some() {
-        app.status = "Close the open window first.".into();
+        app.set_status(Notice::tr(
+            "Close the open window first.",
+            "请先关闭已打开的窗口。",
+        ));
         return;
     }
     if !app.root_is_pserver() {
@@ -71,17 +75,18 @@ pub(crate) fn open_retry(app: &mut App, retry: RetryAfterLogin) {
     }
     let state = CredentialsState::new(root, retry.dir.clone(), Some(retry));
     app.open_dialog(Dialog::Credentials(Box::new(state)));
-    app.status = "Login needed".into();
+    app.set_status(Notice::tr("Login needed", "需要登录"));
 }
 
 pub(super) fn show(
     ctx: &egui::Context,
     state: &mut CredentialsState,
     busy: bool,
+    lang: Language,
 ) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
-    egui::Window::new("Credentials")
+    egui::Window::new(tr(lang, "Credentials", "凭据"))
         .open(&mut open)
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
@@ -92,10 +97,10 @@ pub(super) fn show(
                 .num_columns(2)
                 .spacing([10.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Repository:");
+                    ui.label(tr(lang, "Repository:", "仓库："));
                     wrap::label_in(ui, &state.shown_root(), small_monospace(), false);
                     ui.end_row();
-                    ui.label("Working copy:");
+                    ui.label(tr(lang, "Working copy:", "工作副本："));
                     wrap::label_in(
                         ui,
                         &state.dir.display().to_string(),
@@ -106,7 +111,7 @@ pub(super) fn show(
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Password:");
+                ui.label(tr(lang, "Password:", "密码："));
                 let field = ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut state.password)
@@ -125,25 +130,33 @@ pub(super) fn show(
                 );
             }
             if busy {
-                ui.label(egui::RichText::new("Logging in…").small().weak());
+                ui.label(
+                    egui::RichText::new(tr(lang, "Logging in…", "正在登录…"))
+                        .small()
+                        .weak(),
+                );
             }
             ui.separator();
             ui.horizontal(|ui| {
                 let ready = !busy && !state.password.trim().is_empty();
-                let login = ui.add_enabled(ready, egui::Button::new("Login"));
+                let login = ui.add_enabled(ready, egui::Button::new(tr(lang, "Login", "登录")));
                 let login = if busy {
-                    login.on_disabled_hover_text("cvs is already running")
+                    login.on_disabled_hover_text(tr(lang, "cvs is already running", "cvs 已在运行"))
                 } else if state.password.trim().is_empty() {
-                    login.on_disabled_hover_text("Enter the password")
+                    login.on_disabled_hover_text(tr(lang, "Enter the password", "请输入密码"))
                 } else {
                     login
                 };
                 if login.clicked() {
                     action = Some(DialogAction::CredentialsLogin);
                 }
-                let close = ui.add_enabled(!busy, egui::Button::new("Close"));
+                let close = ui.add_enabled(!busy, egui::Button::new(tr(lang, "Close", "关闭")));
                 let close = if busy {
-                    close.on_disabled_hover_text("Wait for the login to finish")
+                    close.on_disabled_hover_text(tr(
+                        lang,
+                        "Wait for the login to finish",
+                        "请等待登录完成",
+                    ))
                 } else {
                     close
                 };
@@ -169,13 +182,19 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
     let Dialog::Credentials(mut state) = d else {
         return;
     };
+    let lang = app.lang;
     if app.runner.running {
-        state.warning = "cvs is already running; wait for it to finish.".into();
+        state.warning = tr(
+            lang,
+            "cvs is already running; wait for it to finish.",
+            "cvs 已在运行；请等待其完成。",
+        )
+        .into();
         app.dialog = Some(Dialog::Credentials(state));
         return;
     }
     if state.password.trim().is_empty() {
-        state.warning = "Enter the password.".into();
+        state.warning = tr(lang, "Enter the password.", "请输入密码。").into();
         app.dialog = Some(Dialog::Credentials(state));
         return;
     }
@@ -186,7 +205,12 @@ pub(super) fn apply(app: &mut App, d: Dialog) {
     if start_login(app, root, password, retry, state.dir.clone()) {
         app.dialog = Some(Dialog::Credentials(state));
     } else {
-        state.warning = "Could not start the login. See the Console.".into();
+        state.warning = tr(
+            lang,
+            "Could not start the login. See the Console.",
+            "无法启动登录。请查看控制台。",
+        )
+        .into();
         app.dialog = Some(Dialog::Credentials(state));
     }
 }
@@ -203,7 +227,7 @@ fn start_login(
     req.password = Some(password);
     if app.start_in(dir, req, OutputKind::Console) {
         app.login_purpose = Some(LoginPurpose::Credentials { retry });
-        app.status = "Logging in…".into();
+        app.set_status(Notice::tr("Logging in…", "正在登录…"));
         true
     } else {
         false

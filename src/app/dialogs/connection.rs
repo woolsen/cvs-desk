@@ -5,6 +5,8 @@
 use cvsdesk::cvs_client::root::{Method, Root};
 use cvsdesk::entries::{self, ConnKind};
 
+use crate::app::i18n::{tr, trf, Language};
+
 /// The connection fields a dialog shows instead of a typed CVSROOT.
 ///
 /// The fields are the source of truth; [`Self::root`] builds the text cvs receives. A root
@@ -78,13 +80,28 @@ impl ConnectionForm {
 
     /// The root when the fields are ready to run, without a warning for the user.
     pub(crate) fn root_if_ready(&self) -> Option<String> {
-        self.problem().is_none().then(|| self.root())
+        self.problem_for(Language::En)
+            .is_none()
+            .then(|| self.root())
     }
 
-    /// What the fields still need, or why the connection cannot run.
+    /// What the fields still need, or why the connection cannot run, in English. Kept for
+    /// callers that only need the English wording and for the tests.
+    #[cfg(test)]
     pub(crate) fn problem(&self) -> Option<String> {
+        self.problem_for(Language::En)
+    }
+
+    pub(crate) fn problem_for(&self, lang: Language) -> Option<String> {
         if self.is_empty() {
-            return Some("Enter a repository connection.".to_string());
+            return Some(
+                tr(
+                    lang,
+                    "Enter a repository connection.",
+                    "请输入仓库连接信息。",
+                )
+                .to_string(),
+            );
         }
         if self.raw_mode {
             let raw = normalize_root(&self.raw);
@@ -93,32 +110,52 @@ impl ConnectionForm {
                 Err(error) => return Some(error.to_string()),
             };
             if !root.method.is_supported() {
-                return Some(format!(
-                    "{} connections are not supported; use pserver or ext.",
-                    root.method.token()
+                return Some(trf!(
+                    lang,
+                    "{method} connections are not supported; use pserver or ext.",
+                    "不支持 {method} 连接；请使用 pserver 或 ext。",
+                    method = root.method.token()
                 ));
             }
             if root.proxy.is_some() {
-                return Some("Proxy connections are not supported yet.".to_string());
+                return Some(
+                    tr(
+                        lang,
+                        "Proxy connections are not supported yet.",
+                        "暂不支持代理连接。",
+                    )
+                    .to_string(),
+                );
             }
             return None;
         }
         if !self.kind.is_supported() {
-            return Some(format!(
-                "{} connections are not supported; use pserver or ext.",
-                self.kind.token()
+            return Some(trf!(
+                lang,
+                "{method} connections are not supported; use pserver or ext.",
+                "不支持 {method} 连接；请使用 pserver 或 ext。",
+                method = self.kind.token()
             ));
         }
         if self.host.trim().is_empty() {
-            return Some("Enter the host address.".to_string());
+            return Some(tr(lang, "Enter the host address.", "请输入主机地址。").to_string());
         }
         if self.path.trim().is_empty() {
-            return Some("Enter the repository path.".to_string());
+            return Some(tr(lang, "Enter the repository path.", "请输入仓库路径。").to_string());
         }
         if self.kind != ConnKind::Ext && !self.port.trim().is_empty() {
             match self.port.trim().parse::<u16>() {
                 Ok(port) if port > 0 => {}
-                _ => return Some("Enter a port between 1 and 65535.".to_string()),
+                _ => {
+                    return Some(
+                        tr(
+                            lang,
+                            "Enter a port between 1 and 65535.",
+                            "请输入 1 到 65535 之间的端口号。",
+                        )
+                        .to_string(),
+                    )
+                }
             }
         }
         None

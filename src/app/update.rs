@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use cvsdesk::layout::{self, Install};
 use cvsdesk::update::{self, Check, Release};
 
+use crate::app::i18n::{trf, Language, Notice};
+
 /// The version this window was built as. It is what a release is compared against.
 pub(super) const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -52,15 +54,15 @@ pub(super) enum State {
         version: String,
     },
     Failed {
-        reason: String,
+        reason: Notice,
     },
 }
 
 enum Msg {
-    Checked(Result<Check, String>),
+    Checked(Result<Check, Notice>),
     Progress { done: u64, total: Option<u64> },
     Installing,
-    Installed(Result<Prepared, String>),
+    Installed(Result<Prepared, Notice>),
 }
 
 /// What a finished download leaves for the reader to start.
@@ -212,12 +214,12 @@ impl Job {
         self.cancel.store(true, Ordering::Relaxed);
         self.rx = None;
         self.state = State::Failed {
-            reason: "The update was cancelled.".to_string(),
+            reason: Notice::tr("The update was cancelled.", "更新已取消。"),
         };
     }
 
     /// Report a failure the worker did not see, such as a restart that could not start.
-    pub(super) fn failed(&mut self, reason: String) {
+    pub(super) fn failed(&mut self, reason: Notice) {
         self.state = State::Failed { reason };
     }
 
@@ -259,10 +261,11 @@ impl Job {
                     settled = true;
                 }
                 Msg::Checked(Err(reason)) => {
+                    let detail = reason.text(Language::En);
                     log::warn!(
                         target: "cvsdesk::update",
                         "phase=check result=error {}",
-                        cvsdesk::diag::scalar(&reason)
+                        cvsdesk::diag::scalar(&detail)
                     );
                     self.release = None;
                     self.state = State::Failed { reason };
@@ -298,10 +301,11 @@ impl Job {
                     settled = true;
                 }
                 Msg::Installed(Err(reason)) => {
+                    let detail = reason.text(Language::En);
                     log::warn!(
                         target: "cvsdesk::update",
                         "phase=install result=error {}",
-                        cvsdesk::diag::scalar(&reason)
+                        cvsdesk::diag::scalar(&detail)
                     );
                     self.state = State::Failed { reason };
                     settled = true;
@@ -310,7 +314,10 @@ impl Job {
         }
         if stopped && !settled {
             self.state = State::Failed {
-                reason: "The update worker stopped without a result.".to_string(),
+                reason: Notice::tr(
+                    "The update worker stopped without a result.",
+                    "更新工作线程未报告结果就停止了。",
+                ),
             };
             settled = true;
         }
@@ -351,7 +358,7 @@ fn agent(global: Option<Duration>, follow_redirects: bool) -> ureq::Agent {
         .new_agent()
 }
 
-fn check(current: &str) -> Result<Check, String> {
+fn check(current: &str) -> Result<Check, Notice> {
     let agent = agent(Some(CHECK_TIMEOUT), false);
     let response = open(&agent, update::RELEASE_LATEST)?;
     let status = response.status().as_u16();
@@ -360,13 +367,13 @@ fn check(current: &str) -> Result<Check, String> {
         .get("location")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    update::release_from_redirect(status, location.as_deref(), current)
+    update::release_from_redirect(status, location.as_deref(), current).map_err(Notice::raw)
 }
 
 /// Ask for `url`, trying again when the failure says nothing about the answer. A proxy
 /// that drops a connection or a DNS answer that comes back empty is worth a second ask; a
 /// 404 is not.
-fn open(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+fn open(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, Notice> {
     let mut last = None;
     for attempt in 0..3 {
         match agent.get(url).header("User-Agent", USER_AGENT).call() {
@@ -376,22 +383,23 @@ fn open(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Bod
                 if !retry || attempt == 2 {
                     return Err(message);
                 }
+                let detail = message.text(Language::En);
                 log::info!(
                     target: "cvsdesk::update",
                     "phase=request attempt={} result=retry {}",
                     attempt + 1,
-                    cvsdesk::diag::scalar(&message)
+                    cvsdesk::diag::scalar(&detail)
                 );
                 last = Some(message);
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
     }
-    Err(last.unwrap_or_else(|| "the request did not finish".to_string()))
+    Err(last.unwrap_or_else(|| Notice::tr("The request did not finish.", "请求未完成。")))
 }
 
 /// A transport failure, and whether it is the kind that a second attempt may get past.
-fn transport(error: ureq::Error) -> (String, bool) {
+fn transport(error: ureq::Error) -> (Notice, bool) {
     let retry = matches!(
         error,
         ureq::Error::Io(_)
@@ -411,22 +419,25 @@ fn prepare_update(
     install: Install,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, Notice> {
     let agent = agent(None, true);
     let sums = fetch_text(&agent, &release.sums)?;
     let version = release.version.to_string();
     if install.is_portable() {
         let package = download(&agent, &release.zip, cancel, tx)?;
-        update::verify_sha256(&package, &sums, &release.package)?;
-        let exes = update::exes_from_zip(&package)?;
-        let dir = exe
-            .parent()
-            .ok_or_else(|| "cannot find the folder holding this program".to_string())?;
+        update::verify_sha256(&package, &sums, &release.package).map_err(Notice::raw)?;
+        let exes = update::exes_from_zip(&package).map_err(Notice::raw)?;
+        let dir = exe.parent().ok_or_else(|| {
+            Notice::tr(
+                "Cannot find the folder holding this program.",
+                "找不到包含此程序的文件夹。",
+            )
+        })?;
 
         // From here the two files are replaced. Nothing may interrupt the swap: a cancel
         // already stopped the download above, and the window stops offering Cancel.
         let _ = tx.send(Msg::Installing);
-        update::install(dir, &exes)?;
+        update::install(dir, &exes).map_err(Notice::raw)?;
         return Ok(Prepared {
             version,
             setup: None,
@@ -434,13 +445,33 @@ fn prepare_update(
     }
 
     let setup = download(&agent, &release.setup, cancel, tx)?;
-    update::verify_sha256(&setup, &sums, &release.setup_name)?;
+    update::verify_sha256(&setup, &sums, &release.setup_name).map_err(Notice::raw)?;
     let folder = std::env::temp_dir().join(layout::FOLDER);
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("cannot prepare {}: {error}", folder.display()))?;
+    std::fs::create_dir_all(&folder).map_err(|error| {
+        let folder = folder.display().to_string();
+        Notice::new(move |lang| {
+            trf!(
+                lang,
+                "Cannot prepare “{folder}”: {error}",
+                "无法准备“{folder}”：{error}",
+                folder = folder,
+                error = error
+            )
+        })
+    })?;
     let path = folder.join(&release.setup_name);
-    std::fs::write(&path, &setup)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    std::fs::write(&path, &setup).map_err(|error| {
+        let path = path.display().to_string();
+        Notice::new(move |lang| {
+            trf!(
+                lang,
+                "Cannot write “{path}”: {error}",
+                "无法写入“{path}”：{error}",
+                path = path,
+                error = error
+            )
+        })
+    })?;
     Ok(Prepared {
         version,
         setup: Some(path),
@@ -455,7 +486,7 @@ fn download(
     url: &str,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Notice> {
     let mut response = open(agent, url)?;
     let total = response.body().content_length();
     let mut reader = response
@@ -468,10 +499,19 @@ fn download(
     let mut last = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("The update was cancelled.".to_string());
+            return Err(Notice::tr("The update was cancelled.", "更新已取消。"));
         }
-        let read = std::io::Read::read(&mut reader, &mut buffer)
-            .map_err(|error| format!("the download stopped: {error}"))?;
+        let read = std::io::Read::read(&mut reader, &mut buffer).map_err(|error| {
+            let error = error.to_string();
+            Notice::new(move |lang| {
+                trf!(
+                    lang,
+                    "The download stopped: {error}",
+                    "下载已中断：{error}",
+                    error = error
+                )
+            })
+        })?;
         if read == 0 {
             break;
         }
@@ -490,12 +530,12 @@ fn download(
     });
     // A cancel that arrives now must not leave a package half installed.
     if cancel.load(Ordering::Relaxed) {
-        return Err("The update was cancelled.".to_string());
+        return Err(Notice::tr("The update was cancelled.", "更新已取消。"));
     }
     Ok(package)
 }
 
-fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, Notice> {
     let mut response = open(agent, url)?;
     let bytes = response
         .body_mut()
@@ -507,19 +547,51 @@ fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
 }
 
 /// One sentence a reader can act on, not the transport's own wording.
-fn describe(error: ureq::Error) -> String {
+fn describe(error: ureq::Error) -> Notice {
     match error {
-        ureq::Error::StatusCode(403) => {
-            "GitHub refused the request (403); the rate limit is probably used up".to_string()
+        ureq::Error::StatusCode(403) => Notice::tr(
+            "GitHub refused the request (403); the rate limit is probably used up",
+            "GitHub 拒绝了请求（403）；可能是速率限制已用尽",
+        ),
+        ureq::Error::StatusCode(404) => Notice::tr(
+            "GitHub has no release at that address (404)",
+            "该地址没有 GitHub 发行版本（404）",
+        ),
+        ureq::Error::StatusCode(code) => Notice::new(move |lang| {
+            trf!(
+                lang,
+                "GitHub answered with status {code}",
+                "GitHub 返回状态码 {code}",
+                code = code
+            )
+        }),
+        ureq::Error::Timeout(_) => Notice::tr("GitHub did not answer in time", "GitHub 未及时响应"),
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => Notice::tr(
+            "cannot reach github.com; check the network or the proxy",
+            "无法连接 github.com；请检查网络或代理",
+        ),
+        ureq::Error::Tls(reason) => {
+            let reason = reason.to_string();
+            Notice::new(move |lang| {
+                trf!(
+                    lang,
+                    "The secure connection failed: {reason}",
+                    "安全连接失败：{reason}",
+                    reason = reason
+                )
+            })
         }
-        ureq::Error::StatusCode(404) => "GitHub has no release at that address (404)".to_string(),
-        ureq::Error::StatusCode(code) => format!("GitHub answered with status {code}"),
-        ureq::Error::Timeout(_) => "GitHub did not answer in time".to_string(),
-        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
-            "cannot reach github.com; check the network or the proxy".to_string()
+        other => {
+            let detail = other.to_string();
+            Notice::new(move |lang| {
+                trf!(
+                    lang,
+                    "Network error: {detail}",
+                    "网络错误：{detail}",
+                    detail = detail
+                )
+            })
         }
-        ureq::Error::Tls(reason) => format!("the secure connection failed: {reason}"),
-        other => format!("network: {other}"),
     }
 }
 
@@ -542,16 +614,32 @@ impl crate::app::App {
         if let Some(job) = self.update.as_mut() {
             if job.poll() {
                 if let State::Installed { version } = &job.state {
-                    status = Some(if job.portable() {
-                        format!("Updated to {version} — restart to use it")
+                    let version = version.clone();
+                    let portable = job.portable();
+                    status = Some(if portable {
+                        Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "Updated to {version} — restart to use it",
+                                "已更新到 {version}——重启后生效",
+                                version = version
+                            )
+                        })
                     } else {
-                        format!("Installer for {version} is ready")
+                        Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "Installer for {version} is ready",
+                                "{version} 的安装程序已就绪",
+                                version = version
+                            )
+                        })
                     });
                 }
             }
         }
         if let Some(status) = status {
-            self.status = status;
+            self.set_status(status);
         }
     }
 
@@ -562,10 +650,10 @@ impl crate::app::App {
         // update halfway. The release stays ready, so the reader can come back to it.
         if self.runner.running {
             if let Some(job) = self.update.as_mut() {
-                job.failed(
-                    "A cvs command is still running. Wait for it to finish, then try again."
-                        .to_string(),
-                );
+                job.failed(Notice::tr(
+                    "A cvs command is still running. Wait for it to finish, then try again.",
+                    "cvs 命令仍在运行。请等待其完成，然后重试。",
+                ));
             }
             return;
         }
@@ -578,7 +666,10 @@ impl crate::app::App {
         if let Some((setup, dir)) = installing {
             let Some(dir) = dir else {
                 if let Some(job) = self.update.as_mut() {
-                    job.failed("Cannot find the folder holding this program.".to_string());
+                    job.failed(Notice::tr(
+                        "Cannot find the folder holding this program.",
+                        "找不到包含此程序的文件夹。",
+                    ));
                 }
                 return;
             };
@@ -588,10 +679,11 @@ impl crate::app::App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Err(reason) => {
+                    let detail = reason.text(Language::En);
                     log::warn!(
                         target: "cvsdesk::update",
                         "phase=setup result=error {}",
-                        cvsdesk::diag::scalar(&reason)
+                        cvsdesk::diag::scalar(&detail)
                     );
                     if let Some(job) = self.update.as_mut() {
                         job.failed(reason);
@@ -618,7 +710,17 @@ impl crate::app::App {
                     cvsdesk::diag::io_error(&error)
                 );
                 if let Some(job) = self.update.as_mut() {
-                    job.failed(format!("cannot restart {}: {error}", exe.display()));
+                    let exe = exe.display().to_string();
+                    let error = error.to_string();
+                    job.failed(Notice::new(move |lang| {
+                        trf!(
+                            lang,
+                            "Cannot restart “{exe}”: {error}",
+                            "无法重启“{exe}”：{error}",
+                            exe = exe,
+                            error = error
+                        )
+                    }));
                 }
             }
         }
@@ -627,12 +729,22 @@ impl crate::app::App {
 
 /// Start the per-user setup. It runs with the reader's own rights, so there is no
 /// administrator prompt and no elevation step to wait for.
-fn launch_setup(setup: &Path, dir: &Path) -> Result<(), String> {
+fn launch_setup(setup: &Path, dir: &Path) -> Result<(), Notice> {
     std::process::Command::new(setup)
         .args(installer_arguments(dir))
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("cannot start the installer: {error}"))
+        .map_err(|error| {
+            let error = error.to_string();
+            Notice::new(move |lang| {
+                trf!(
+                    lang,
+                    "Cannot start the installer: {error}",
+                    "无法启动安装程序：{error}",
+                    error = error
+                )
+            })
+        })
 }
 
 /// The switches the update passes to the setup. `/MERGETASKS` keeps the answer the reader
@@ -753,7 +865,9 @@ mod tests {
 
         assert!(job.poll());
         match &job.state {
-            State::Failed { reason } => assert!(reason.contains("stopped"), "{reason}"),
+            State::Failed { reason } => {
+                assert!(reason.text(Language::En).contains("stopped"), "{reason:?}")
+            }
             _ => panic!("a lost worker must be reported as a failure"),
         }
         assert!(!job.running());
@@ -798,7 +912,10 @@ mod tests {
         assert!(matches!(job.state, State::Installed { .. }));
         assert!(job.ready.is_some());
 
-        job.failed("Cannot start the installer.".to_string());
+        job.failed(Notice::tr(
+            "Cannot start the installer.",
+            "无法启动安装程序。",
+        ));
         assert!(matches!(job.state, State::Failed { .. }));
         job.retry();
         assert!(

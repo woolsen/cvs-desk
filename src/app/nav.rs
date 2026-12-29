@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::app::dialogs::Dialog;
 use crate::app::files::display_name;
+use crate::app::i18n::{trf, Notice};
 use crate::app::{App, OutputKind};
 
 /// How many folders the history keeps. A working session cannot exhaust this; the
@@ -87,7 +88,15 @@ impl App {
                     target: "cvsdesk::folder",
                     "phase=open result=missing source=back"
                 );
-                self.status = format!("That folder is gone: {}", dir.display());
+                let path = dir.display().to_string();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(
+                        lang,
+                        "That folder is gone: {path}",
+                        "该文件夹已不存在：{path}",
+                        path = path
+                    )
+                }));
             }
         }
     }
@@ -101,7 +110,15 @@ impl App {
                     target: "cvsdesk::folder",
                     "phase=open result=missing source=forward"
                 );
-                self.status = format!("That folder is gone: {}", dir.display());
+                let path = dir.display().to_string();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(
+                        lang,
+                        "That folder is gone: {path}",
+                        "该文件夹已不存在：{path}",
+                        path = path
+                    )
+                }));
             }
         }
     }
@@ -115,7 +132,7 @@ impl App {
             .filter(|p| p.is_dir())
             .map(Path::to_path_buf)
         else {
-            self.status = "This is the top folder".into();
+            self.set_status(Notice::tr("This is the top folder", "这已经是顶级文件夹"));
             return;
         };
         self.go_to(parent);
@@ -143,11 +160,22 @@ impl App {
                     "phase=open result=missing source=address empty={}",
                     typed.is_empty()
                 );
-                self.status = if typed.is_empty() {
-                    "Type a folder path in the address bar".into()
+                if typed.is_empty() {
+                    self.set_status(Notice::tr(
+                        "Type a folder path in the address bar",
+                        "请在地址栏中输入文件夹路径",
+                    ));
                 } else {
-                    format!("No such folder: {}", typed)
-                };
+                    let typed = typed.to_string();
+                    self.set_status(Notice::new(move |lang| {
+                        trf!(
+                            lang,
+                            "No such folder: {typed}",
+                            "没有此文件夹：{typed}",
+                            typed = typed
+                        )
+                    }));
+                }
                 false
             }
         }

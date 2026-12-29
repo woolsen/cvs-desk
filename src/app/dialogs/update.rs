@@ -1,17 +1,18 @@
 //! Software Update: the window that checks, downloads and installs a release.
 
+use crate::app::i18n::{tr, trf, Language};
 use crate::app::update::{Job, State, CURRENT};
 
 use super::DialogAction;
 
 const ERROR: egui::Color32 = egui::Color32::from_rgb(180, 60, 60);
 
-pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
+pub(super) fn show(ctx: &egui::Context, job: &Job, lang: Language) -> Option<DialogAction> {
     let mut open = true;
     let mut action = None;
     // Replacing the two programs must finish: while it runs the window cannot be closed.
     let closable = !matches!(job.state, State::Installing);
-    let mut window = egui::Window::new("Software Update")
+    let mut window = egui::Window::new(tr(lang, "Software Update", "软件更新"))
         .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(false)
@@ -24,28 +25,41 @@ pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
             State::Checking => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Checking github.com for a newer release…");
+                    ui.label(tr(
+                        lang,
+                        "Checking github.com for a newer release…",
+                        "正在检查 github.com 上是否有新版本…",
+                    ));
                 });
             }
             State::Current => {
-                ui.label(format!("CVS Desk {CURRENT} is the latest version."));
+                ui.label(trf!(
+                    lang,
+                    "CVS Desk {version} is the latest version.",
+                    "CVS Desk {version} 已是最新版本。",
+                    version = CURRENT
+                ));
             }
             State::Available { release } => {
-                ui.label(format!(
-                    "Version {} is available. You have {CURRENT}.",
-                    release.version
+                ui.label(trf!(
+                    lang,
+                    "Version {version} is available. You have {current}.",
+                    "有可用版本 {version}。当前版本为 {current}。",
+                    version = release.version,
+                    current = CURRENT
                 ));
                 if job.portable() {
-                    ui.label(
-                        "The release package is downloaded from GitHub, checked against its \
-                         SHA-256, and the two programs in this folder are replaced. Restart to \
-                         use the new version.",
-                    );
+                    ui.label(tr(
+                        lang,
+                        "The release package is downloaded from GitHub, checked against its SHA-256, and the two programs in this folder are replaced. Restart to use the new version.",
+                        "发行包将从 GitHub 下载并校验 SHA-256，然后替换此文件夹中的两个程序。重启后即可使用新版本。",
+                    ));
                 } else {
-                    ui.label(
-                        "The installer is downloaded from GitHub and checked against its \
-                         SHA-256. CVS Desk closes while it runs.",
-                    );
+                    ui.label(tr(
+                        lang,
+                        "The installer is downloaded from GitHub and checked against its SHA-256. CVS Desk closes while it runs.",
+                        "安装程序将从 GitHub 下载并校验 SHA-256。安装运行期间 CVS Desk 会关闭。",
+                    ));
                 }
             }
             State::Downloading {
@@ -53,88 +67,120 @@ pub(super) fn show(ctx: &egui::Context, job: &Job) -> Option<DialogAction> {
                 done,
                 total,
             } => {
-                ui.label(format!("Downloading {}…", release.version));
+                ui.label(trf!(
+                    lang,
+                    "Downloading {version}…",
+                    "正在下载 {version}…",
+                    version = release.version
+                ));
                 match total {
                     Some(total) if *total > 0 => {
                         ui.add(
                             egui::ProgressBar::new(*done as f32 / *total as f32).show_percentage(),
                         );
-                        ui.label(format!("{} of {}", size(*done), size(*total)));
+                        ui.label(trf!(
+                            lang,
+                            "{done} of {total}",
+                            "{done} / {total}",
+                            done = size(*done),
+                            total = size(*total)
+                        ));
                     }
                     _ => {
                         ui.add(egui::ProgressBar::new(0.0).animate(true));
-                        ui.label(format!("{} downloaded", size(*done)));
+                        ui.label(trf!(
+                            lang,
+                            "{done} downloaded",
+                            "已下载 {done}",
+                            done = size(*done)
+                        ));
                     }
                 }
             }
             State::Installing => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Installing…");
+                    ui.label(tr(lang, "Installing…", "正在安装…"));
                 });
             }
             State::Installed { version } => {
-                ui.label(format!("Updated to {version}."));
+                ui.label(trf!(
+                    lang,
+                    "Updated to {version}.",
+                    "已更新到 {version}。",
+                    version = version
+                ));
                 if job.portable() {
-                    ui.label("Restart to use the new version.");
+                    ui.label(tr(
+                        lang,
+                        "Restart to use the new version.",
+                        "重启后即可使用新版本。",
+                    ));
                 } else {
-                    ui.label("The installer is ready. CVS Desk closes while it runs.");
+                    ui.label(tr(
+                        lang,
+                        "The installer is ready. CVS Desk closes while it runs.",
+                        "安装程序已就绪。安装运行期间 CVS Desk 会关闭。",
+                    ));
                 }
             }
             State::Failed { reason } => {
-                ui.colored_label(ERROR, reason);
+                ui.colored_label(ERROR, reason.text(lang));
             }
         }
         ui.separator();
         ui.horizontal(|ui| {
             match &job.state {
                 State::Available { .. } => {
-                    if ui.button("Download and Install").clicked() {
+                    if ui
+                        .button(tr(lang, "Download and Install", "下载并安装"))
+                        .clicked()
+                    {
                         action = Some(DialogAction::UpdateDownload);
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(tr(lang, "Close", "关闭")).clicked() {
                         action = Some(DialogAction::Close);
                     }
                 }
                 State::Downloading { .. } => {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(lang, "Cancel", "取消")).clicked() {
                         action = Some(DialogAction::UpdateCancel);
                     }
                 }
                 State::Installed { .. } => {
                     let label = if job.portable() {
-                        "Restart Now"
+                        tr(lang, "Restart Now", "立即重启")
                     } else {
-                        "Install and Close"
+                        tr(lang, "Install and Close", "安装并关闭")
                     };
                     if ui.button(label).clicked() {
                         action = Some(DialogAction::UpdateRestart);
                     }
-                    if ui.button("Later").clicked() {
+                    if ui.button(tr(lang, "Later", "稍后")).clicked() {
                         action = Some(DialogAction::Close);
                     }
                 }
                 State::Failed { .. } => {
-                    if ui.button("Try Again").clicked() {
+                    if ui.button(tr(lang, "Try Again", "重试")).clicked() {
                         action = Some(DialogAction::UpdateRetry);
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(tr(lang, "Close", "关闭")).clicked() {
                         action = Some(DialogAction::Close);
                     }
                 }
                 State::Checking => {
-                    if ui.button("Close").clicked() {
+                    if ui.button(tr(lang, "Close", "关闭")).clicked() {
                         action = Some(DialogAction::Close);
                     }
                 }
                 State::Current => {
-                    if ui.button("Close").clicked() {
+                    if ui.button(tr(lang, "Close", "关闭")).clicked() {
                         action = Some(DialogAction::Close);
                     }
                 }
                 State::Installing => {}
             }
-            ui.hyperlink_to("Release Page", &job.page);
+            ui.hyperlink_to(tr(lang, "Release Page", "发布页面"), &job.page);
         });
     });
     if !open {

@@ -2,6 +2,7 @@
 
 use egui::text::{CCursor, CCursorRange};
 
+use crate::app::i18n::{tr, trf};
 use crate::app::{App, OutputKind};
 
 /// What the output pane's context menu asked for. The menu only records the choice;
@@ -17,6 +18,7 @@ enum OutputMenuAction {
 impl App {
     pub(super) fn ui_output(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let lang = self.lang;
         let mut stop_clicked = false;
         egui::Panel::bottom("output")
             .resizable(true)
@@ -32,7 +34,7 @@ impl App {
                             OutputKind::Editors,
                         ] {
                             let on = self.output == k;
-                            if ui.selectable_label(on, k.title()).clicked() {
+                            if ui.selectable_label(on, k.title(lang)).clicked() {
                                 if k != self.output {
                                     // The selection belonged to the pane being left.
                                     self.output_selection = None;
@@ -43,10 +45,12 @@ impl App {
                         let text = self.output_text();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .button("Copy")
-                                .on_hover_text(
+                                .button(tr(lang, "Copy", "复制"))
+                                .on_hover_text(tr(
+                                    lang,
                                     "Copies the selected text, or everything when none is selected.",
-                                )
+                                    "复制选中的文本；未选中时复制全部内容。",
+                                ))
                                 .clicked()
                             {
                                 let copy = self
@@ -61,10 +65,14 @@ impl App {
                                 ui.separator();
                                 if ui
                                     .button(
-                                        egui::RichText::new("Stop")
+                                        egui::RichText::new(tr(lang, "Stop", "停止"))
                                             .color(egui::Color32::from_rgb(190, 120, 0)),
                                     )
-                                    .on_hover_text("Stop the running cvs command")
+                                    .on_hover_text(tr(
+                                        lang,
+                                        "Stop the running cvs command",
+                                        "停止正在运行的 cvs 命令",
+                                    ))
                                     .clicked()
                                 {
                                     stop_clicked = true;
@@ -88,14 +96,14 @@ impl App {
                         is_console && self.output_selection.is_none(),
                     )
                     .show(ui, |ui| {
-                        let text_edit_id = ui.make_persistent_id(self.output.title());
+                        let text_edit_id = ui.make_persistent_id(self.output.key());
                         let range_before_click = egui::TextEdit::load_state(ui.ctx(), text_edit_id)
                             .and_then(|state| state.cursor.char_range());
                         // An immutable buffer makes the pane read-only while the pointer can
                         // still select it; `interactive(false)` would block selection too.
                         let mut view = body.as_str();
                         let shown = egui::TextEdit::multiline(&mut view)
-                            .id_salt(self.output.title())
+                            .id_salt(self.output.key())
                             .font(egui::TextStyle::Monospace)
                             .desired_width(f32::INFINITY)
                             .desired_rows(8)
@@ -111,24 +119,35 @@ impl App {
                         let has_text = !body.is_empty();
                         shown.response.context_menu(|ui| {
                             if ui
-                                .add_enabled(has_text, egui::Button::new("Copy"))
-                                .on_hover_text(
-                                    "Copies the selected text, or everything when none is selected.",
+                                .add_enabled(
+                                    has_text,
+                                    egui::Button::new(tr(lang, "Copy", "复制")),
                                 )
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Copies the selected text, or everything when none is selected.",
+                                    "复制选中的文本；未选中时复制全部内容。",
+                                ))
                                 .clicked()
                             {
                                 menu_action = Some(OutputMenuAction::Copy);
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(has_text, egui::Button::new("Copy all"))
+                                .add_enabled(
+                                    has_text,
+                                    egui::Button::new(tr(lang, "Copy all", "全部复制")),
+                                )
                                 .clicked()
                             {
                                 menu_action = Some(OutputMenuAction::CopyAll);
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(has_text, egui::Button::new("Select all"))
+                                .add_enabled(
+                                    has_text,
+                                    egui::Button::new(tr(lang, "Select all", "全选")),
+                                )
                                 .clicked()
                             {
                                 menu_action = Some(OutputMenuAction::SelectAll);
@@ -139,7 +158,11 @@ impl App {
                                 if ui
                                     .add_enabled(
                                         has_text,
-                                        egui::Button::new("Clear console"),
+                                        egui::Button::new(tr(
+                                            lang,
+                                            "Clear console",
+                                            "清空控制台",
+                                        )),
                                     )
                                     .clicked()
                                 {
@@ -219,6 +242,7 @@ impl App {
     }
 
     pub(super) fn output_text(&self) -> String {
+        let lang = self.lang;
         match self.output {
             OutputKind::Console => self.runner.lines.join("\n"),
             _ => {
@@ -227,18 +251,28 @@ impl App {
                 } else if let Some(lines) = self.pane_output.get(&self.output) {
                     let text = lines.join("\n");
                     if text.is_empty() && self.output == OutputKind::Status {
-                        "No files to report status for.".to_string()
+                        tr(
+                            lang,
+                            "No files to report status for.",
+                            "没有可报告状态的文件。",
+                        )
+                        .to_string()
                     } else {
                         text
                     }
                 } else {
                     match self.output {
-                        OutputKind::Editors => {
-                            "Nothing listed yet. Choose Query > Editors or Query > Watchers to ask\ncvs who is editing or watching the selected files.".to_string()
-                        }
-                        _ => format!(
-                            "No output yet. Select files and choose Query > {} to see them here.",
-                            self.output.title()
+                        OutputKind::Editors => tr(
+                            lang,
+                            "Nothing listed yet. Choose Query > Editors or Query > Watchers to ask\ncvs who is editing or watching the selected files.",
+                            "尚无内容。选择“查询 > 编辑者”或“查询 > 监视者”，让 cvs 查询\n谁正在编辑或监视所选文件。",
+                        )
+                        .to_string(),
+                        _ => trf!(
+                            lang,
+                            "No output yet. Select files and choose Query > {query} to see them here.",
+                            "尚无输出。请选择文件并点击“查询 > {query}”在此查看。",
+                            query = self.output.title(lang)
                         ),
                     }
                 }
@@ -590,6 +624,9 @@ mod tests {
         app.poll();
 
         assert_eq!(app.output_text(), "No files to report status for.");
+
+        app.lang = crate::app::i18n::Language::ZhHans;
+        assert_eq!(app.output_text(), "没有可报告状态的文件。");
     }
 
     #[test]
@@ -775,7 +812,7 @@ mod tests {
         // The client runs in this process now, so Stop only asks it to return; the runner
         // stays busy until the worker reports Done.
         assert!(app.stop_requested, "Stop must ask the command to end");
-        assert_eq!(app.status, "CVS stopped");
+        assert_eq!(app.status_text(), "CVS stopped");
         app.runner.finish(1);
         assert!(!app.runner.running, "Done makes the runner idle again");
     }

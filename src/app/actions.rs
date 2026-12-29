@@ -12,11 +12,12 @@ use cvsdesk::entries::{Origin, State};
 use cvsdesk::history::History;
 
 use crate::app::dialogs::checkout;
-use crate::app::dialogs::confirm::{counted, ConfirmAction};
+use crate::app::dialogs::confirm::ConfirmAction;
 use crate::app::dialogs::credentials;
 use crate::app::dialogs::history::HistoryState;
 use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
+use crate::app::i18n::{tr, trf, Language, Notice};
 use crate::app::{
     AfterGet, App, GetThen, HistoryWait, LoginPurpose, OutputKind, RetryAfterLogin, TagWait,
 };
@@ -42,9 +43,14 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=start"
             );
-            self.runner
-                .lines
-                .push("Error : cvs is already running !".into());
+            self.runner.lines.push(
+                tr(
+                    self.lang,
+                    "Error : cvs is already running !",
+                    "错误：cvs 已在运行！",
+                )
+                .to_string(),
+            );
             self.output = OutputKind::Console;
             return false;
         }
@@ -151,17 +157,18 @@ impl App {
 
     pub(super) fn open_commit_dialog(&mut self, text: String) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; check them out first".into();
+            self.set_status(selected_on_server());
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
-            self.status =
-                "The selected rows are hidden by the current filter; clear it or select visible rows"
-                    .into();
+            self.set_status(selected_hidden());
             return;
         }
         if self.selected.is_empty() && self.has_active_filter() {
-            self.status = "Select files, or clear the filter to commit this folder".into();
+            self.set_status(Notice::tr(
+                "Select files, or clear the filter to commit this folder",
+                "请选择文件，或清除筛选以提交此文件夹",
+            ));
             return;
         }
         self.open_dialog(Dialog::Commit { text, force: false });
@@ -169,13 +176,11 @@ impl App {
 
     pub(super) fn cvs_command(&mut self, cmd: Cmd) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; check them out first".into();
+            self.set_status(selected_on_server());
             return;
         }
         if !self.selected.is_empty() && self.selected_local_names().is_empty() {
-            self.status =
-                "The selected rows are hidden by the current filter; clear it or select visible rows"
-                    .into();
+            self.set_status(selected_hidden());
             return;
         }
         let files = self.selected_local_names();
@@ -214,15 +219,14 @@ impl App {
     /// captured now, so a folder read that finishes while the window is open cannot make
     /// the command act on a different selection.
     fn request_command_confirmation(&mut self, cmd: Cmd) {
+        let lang = self.lang;
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; check them out first".into();
+            self.set_status(selected_on_server());
             return;
         }
         let files = self.selected_local_names();
         if !self.selected.is_empty() && files.is_empty() {
-            self.status =
-                "The selected rows are hidden by the current filter; clear it or select visible rows"
-                    .into();
+            self.set_status(selected_hidden());
             return;
         }
         if files.is_empty() {
@@ -230,47 +234,85 @@ impl App {
             self.cvs_command_names(cmd, files);
             return;
         }
+        let count = count_files(lang, files.len());
         let (title, message, confirm_label) = match cmd {
             Cmd::Remove => (
-                format!("Remove {}?", counted(files.len(), "file")),
-                "cvs will delete these files from the working copy and mark them as removed. Commit the removal to tell the server.",
-                "Remove",
+                trf!(
+                    lang,
+                    "Remove {count}?",
+                    "要移除 {count}吗？",
+                    count = count
+                ),
+                tr(
+                    lang,
+                    "cvs will delete these files from the working copy and mark them as removed. Commit the removal to tell the server.",
+                    "cvs 会从工作副本中删除这些文件并将其标记为已移除。提交这次移除后才会通知服务器。",
+                )
+                .to_string(),
+                tr(lang, "Remove", "移除").to_string(),
             ),
             Cmd::Unedit => (
-                format!(
-                    "Discard local edits to {}?",
-                    counted(files.len(), "file")
+                trf!(
+                    lang,
+                    "Discard local edits to {count}?",
+                    "要放弃 {count}的本地修改吗？",
+                    count = count
                 ),
-                "Local changes to these files will be discarded and they will stop being marked as edited. This cannot be undone.",
-                "Unedit",
+                tr(
+                    lang,
+                    "Local changes to these files will be discarded and they will stop being marked as edited. This cannot be undone.",
+                    "这些文件的本地修改将被丢弃，并且不再标记为处于编辑状态。此操作无法撤销。",
+                )
+                .to_string(),
+                tr(lang, "Unedit", "取消保留编辑").to_string(),
             ),
             _ => return,
         };
         self.open_dialog(Dialog::Confirm {
             title,
-            message: message.to_string(),
-            confirm_label: confirm_label.to_string(),
+            message,
+            confirm_label,
             names: files,
             action: ConfirmAction::Command(cmd),
         });
     }
 
     pub(super) fn request_move_to_trash(&mut self) {
+        let lang = self.lang;
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; nothing local to delete".into();
+            self.set_status(Notice::tr(
+                "The selected rows are on the server; nothing local to delete",
+                "所选行位于服务器上；本地没有可删除的内容",
+            ));
             return;
         }
         let names = self.selected_local_names();
         if names.is_empty() {
-            self.runner
-                .lines
-                .push("Select the files to move to the trash first.".into());
+            self.runner.lines.push(
+                tr(
+                    lang,
+                    "Select the files to move to the trash first.",
+                    "请先选择要移到回收站的文件。",
+                )
+                .to_string(),
+            );
             return;
         }
+        let count = count_items(lang, names.len());
         self.open_dialog(Dialog::Confirm {
-            title: format!("Move {} to the Trash?", counted(names.len(), "item")),
-            message: "These files and folders will be moved to the Windows Trash. You can restore them from there until the Trash is emptied.".to_string(),
-            confirm_label: "Move to Trash".to_string(),
+            title: trf!(
+                lang,
+                "Move {count} to the Trash?",
+                "要将 {count}移到回收站吗？",
+                count = count
+            ),
+            message: tr(
+                lang,
+                "These files and folders will be moved to the Windows Trash. You can restore them from there until the Trash is emptied.",
+                "这些文件和文件夹将被移到 Windows 回收站。在清空回收站之前，你可以从回收站中还原它们。",
+            )
+            .to_string(),
+            confirm_label: tr(lang, "Move to Trash", "移到回收站").to_string(),
             names,
             action: ConfirmAction::Trash,
         });
@@ -299,7 +341,10 @@ impl App {
         open_diff: bool,
     ) {
         if root.trim().is_empty() {
-            self.status = "This folder is not a CVS working copy".into();
+            self.set_status(Notice::tr(
+                "This folder is not a CVS working copy",
+                "此文件夹不是 CVS 工作副本",
+            ));
             return;
         }
         if self.runner.running {
@@ -307,9 +352,14 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=history"
             );
-            self.runner
-                .lines
-                .push("Error : cvs is already running !".into());
+            self.runner.lines.push(
+                tr(
+                    self.lang,
+                    "Error : cvs is already running !",
+                    "错误：cvs 已在运行！",
+                )
+                .to_string(),
+            );
             self.output = OutputKind::Console;
             return;
         }
@@ -329,11 +379,31 @@ impl App {
                 state.set_loading(true);
             }
         }
-        self.status = if open_diff {
-            format!("Reading diff of {}", file)
+        self.set_status(if open_diff {
+            Notice::new({
+                let file = file.clone();
+                move |lang| {
+                    trf!(
+                        lang,
+                        "Reading diff of “{file}”",
+                        "正在读取“{file}”的差异",
+                        file = file
+                    )
+                }
+            })
         } else {
-            format!("Reading history of {}", file)
-        };
+            Notice::new({
+                let file = file.clone();
+                move |lang| {
+                    trf!(
+                        lang,
+                        "Reading history of “{file}”",
+                        "正在读取“{file}”的历史记录",
+                        file = file
+                    )
+                }
+            })
+        });
         self.history_waiting = Some(HistoryWait {
             dir,
             root,
@@ -348,7 +418,10 @@ impl App {
     /// The Query > File History entry: it needs exactly one selected file.
     pub(super) fn history_selected(&mut self) {
         if self.selected.len() != 1 {
-            self.status = "Select one file to see its history".into();
+            self.set_status(Notice::tr(
+                "Select one file to see its history",
+                "请选择一个文件以查看其历史记录",
+            ));
             return;
         }
         let Some(&index) = self.selected.iter().next() else {
@@ -358,11 +431,17 @@ impl App {
             return;
         };
         if row.is_dir {
-            self.status = "File History needs a file, not a folder".into();
+            self.set_status(Notice::tr(
+                "File History needs a file, not a folder",
+                "文件历史需要选择文件，而不是文件夹",
+            ));
             return;
         }
         if row.origin == cvsdesk::entries::Origin::Remote {
-            self.status = "The selected file is on the server; check it out first".into();
+            self.set_status(Notice::tr(
+                "The selected file is on the server; check it out first",
+                "所选文件位于服务器上；请先检出",
+            ));
             return;
         }
         self.request_history(
@@ -381,11 +460,14 @@ impl App {
     /// list stays closed, so the user lands on the comparison at once.
     pub(super) fn diff_selected_file(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; check them out first".into();
+            self.set_status(selected_on_server());
             return;
         }
         if self.selected.len() != 1 {
-            self.status = "Diff compares one file at a time".into();
+            self.set_status(Notice::tr(
+                "Diff compares one file at a time",
+                "差异比较一次只能处理一个文件",
+            ));
             return;
         }
         let Some(&index) = self.selected.iter().next() else {
@@ -395,11 +477,17 @@ impl App {
             return;
         };
         if row.is_dir {
-            self.status = "Diff needs a file, not a folder".into();
+            self.set_status(Notice::tr(
+                "Diff needs a file, not a folder",
+                "差异比较需要选择文件，而不是文件夹",
+            ));
             return;
         }
         if row.origin == cvsdesk::entries::Origin::Remote {
-            self.status = "The selected file is on the server; check it out first".into();
+            self.set_status(Notice::tr(
+                "The selected file is on the server; check it out first",
+                "所选文件位于服务器上；请先检出",
+            ));
             return;
         }
         if !self
@@ -407,9 +495,10 @@ impl App {
             .iter()
             .any(|name| name == &row.name)
         {
-            self.status =
-                "The selected row is hidden by the current filter; clear it or select a visible row"
-                    .into();
+            self.set_status(Notice::tr(
+                "The selected row is hidden by the current filter; clear it or select a visible row",
+                "所选行已被当前筛选隐藏；请清除筛选或选择可见的行",
+            ));
             return;
         }
         self.request_history(
@@ -427,24 +516,33 @@ impl App {
     /// nothing extra, or the reason it cannot run. cvs cannot name a file that is not in
     /// `CVS/Entries`, so the fetch writes that one record. The action therefore applies
     /// to the row the menu was opened on, not the selection.
-    pub(super) fn plan_get(&self, act: AfterGet, index: usize) -> Result<Option<GetThen>, String> {
+    pub(super) fn plan_get(&self, act: AfterGet, index: usize) -> Result<Option<GetThen>, Notice> {
         let Some(row) = self.rows.get(index) else {
-            return Err("The selected row is no longer in the list".into());
+            return Err(Notice::tr(
+                "The selected row is no longer in the list",
+                "所选行已不在列表中",
+            ));
         };
         if row.is_dir || row.origin != Origin::Remote {
             return Ok(None);
         }
         if self.repository.trim().is_empty() {
-            return Err("This folder is not a CVS working copy".into());
+            return Err(Notice::tr(
+                "This folder is not a CVS working copy",
+                "此文件夹不是 CVS 工作副本",
+            ));
         }
         if self.partial_checkout {
-            return Err(
-                "This is a partial checkout; cvs will not add missing files here. Check the folder out fully first."
-                    .into(),
-            );
+            return Err(Notice::tr(
+                "This is a partial checkout; cvs will not add missing files here. Check the folder out fully first.",
+                "这是部分检出；cvs 不会在此处添加缺失的文件。请先完整检出此文件夹。",
+            ));
         }
         if act == AfterGet::Diff && self.selected.len() != 1 {
-            return Err("Diff compares one file at a time".into());
+            return Err(Notice::tr(
+                "Diff compares one file at a time",
+                "差异比较一次只能处理一个文件",
+            ));
         }
         Ok(Some(GetThen {
             dir: self.dir.clone(),
@@ -460,11 +558,19 @@ impl App {
     /// and replaces the record with the revision and keyword mode the server reports.
     pub(super) fn start_get(&mut self, mut plan: GetThen) {
         if plan.dir != self.dir {
-            self.status = "The folder changed; the request was not run".into();
+            self.set_status(folder_changed());
             return;
         }
         if plan.dir.join(&plan.file).is_file() {
-            self.status = format!("{} is already in this folder", plan.file);
+            let file = plan.file.clone();
+            self.set_status(Notice::new(move |lang| {
+                trf!(
+                    lang,
+                    "“{file}” is already in this folder",
+                    "“{file}”已存在于当前文件夹中",
+                    file = file
+                )
+            }));
             self.refresh();
             return;
         }
@@ -478,7 +584,17 @@ impl App {
                     target: "cvsdesk::ui",
                     "action=get-then result=entries-error"
                 );
-                self.status = format!("Could not write {} into CVS/Entries: {}", plan.file, error);
+                let file = plan.file;
+                let detail = error.to_string();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(
+                        lang,
+                        "Could not write “{file}” into CVS/Entries: {detail}",
+                        "无法将“{file}”写入 CVS/Entries：{detail}",
+                        file = file,
+                        detail = detail
+                    )
+                }));
             }
         }
     }
@@ -491,8 +607,8 @@ impl App {
                 true
             }
             Ok(None) => false,
-            Err(message) => {
-                self.status = message;
+            Err(notice) => {
+                self.set_status(notice);
                 true
             }
         }
@@ -503,12 +619,20 @@ impl App {
     pub(super) fn start_fetch(&mut self, plan: GetThen) -> bool {
         if plan.dir != self.dir {
             rollback_entry(&plan);
-            self.status = "The folder changed; the request was not run".into();
+            self.set_status(folder_changed());
             return false;
         }
         let mut req = CommandRequest::new(Cmd::Update);
         req.files = vec![plan.file.clone()];
-        self.status = format!("Getting {} from the server…", plan.file);
+        let file = plan.file.clone();
+        self.set_status(Notice::new(move |lang| {
+            trf!(
+                lang,
+                "Getting “{file}” from the server…",
+                "正在从服务器获取“{file}”…",
+                file = file
+            )
+        }));
         if self.start_in(plan.dir.clone(), req, OutputKind::Console) {
             // Fetching one file that is already on the server cannot change the names
             // the repository holds. Keep the cached listing, so the refresh after the
@@ -530,25 +654,46 @@ impl App {
             return;
         };
         if plan.dir != self.dir {
-            self.status = "The folder changed; the request was not run".into();
+            self.set_status(folder_changed());
             return;
         }
         match plan.act {
             AfterGet::Open => {
-                self.status = format!("Opening {}", plan.file);
+                let file = plan.file.clone();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(lang, "Opening “{file}”", "正在打开“{file}”", file = file)
+                }));
                 self.open_names(&[plan.file]);
             }
             AfterGet::Status => {
-                self.status = format!("Reading status of {}", plan.file);
+                let file = plan.file.clone();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(
+                        lang,
+                        "Reading status of “{file}”",
+                        "正在读取“{file}”的状态",
+                        file = file
+                    )
+                }));
                 self.cvs_command_names(Cmd::Status, vec![plan.file]);
             }
             AfterGet::Update => {
-                self.status = format!("Fetched {}", plan.file);
+                let file = plan.file;
+                self.set_status(Notice::new(move |lang| {
+                    trf!(lang, "Fetched “{file}”", "已获取“{file}”", file = file)
+                }));
             }
             AfterGet::Diff | AfterGet::History => {
                 let file = plan.file;
                 let Some((revision, state)) = working_record(&plan.dir, &file) else {
-                    self.status = format!("{file} is not in the working copy");
+                    self.set_status(Notice::new(move |lang| {
+                        trf!(
+                            lang,
+                            "“{file}” is not in the working copy",
+                            "工作副本中没有“{file}”",
+                            file = file
+                        )
+                    }));
                     return;
                 };
                 self.request_history(
@@ -572,28 +717,42 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=tags-open"
             );
-            self.status = "Stop cvs before managing tags".into();
+            self.set_status(Notice::tr(
+                "Stop cvs before managing tags",
+                "请先停止 cvs，再管理标签",
+            ));
             return;
         }
         if !self.has_cvs {
-            self.status = "This folder is not a CVS working copy".into();
+            self.set_status(Notice::tr(
+                "This folder is not a CVS working copy",
+                "此文件夹不是 CVS 工作副本",
+            ));
             return;
         }
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; check them out first".into();
+            self.set_status(selected_on_server());
             return;
         }
         let scope = self.selected_local_names();
         if !self.selected.is_empty() && scope.is_empty() {
-            self.status =
-                "The selected rows are hidden by the current filter; clear it or select visible rows"
-                    .into();
+            self.set_status(selected_hidden());
             return;
         }
         let label = if scope.is_empty() {
-            "This folder and its subfolders".to_string()
+            tr(
+                self.lang,
+                "This folder and its subfolders",
+                "此文件夹及其子文件夹",
+            )
+            .to_string()
         } else {
-            format!("{} selected item(s)", scope.len())
+            trf!(
+                self.lang,
+                "{count} selected item(s)",
+                "已选择 {count} 项",
+                count = scope.len()
+            )
         };
         self.dialog = Some(Dialog::Tags(Box::new(TagsState::loading(scope, label))));
         self.request_tags();
@@ -608,7 +767,12 @@ impl App {
             );
             if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
                 state.loading = false;
-                state.error = "Another cvs command is running".into();
+                state.error = tr(
+                    self.lang,
+                    "Another cvs command is running",
+                    "另一个 cvs 命令正在运行",
+                )
+                .to_string();
             }
             return;
         }
@@ -635,6 +799,7 @@ impl App {
         self.poll_load();
         self.poll_remote();
         self.poll_update();
+        let lang = self.lang;
         let mut msgs = Vec::new();
         let mut vanished = false;
         if let Some(rx) = &self.rx {
@@ -659,7 +824,12 @@ impl App {
                 self.cmd_seq
             );
             msgs.push(Msg::Line(
-                "The cvs worker stopped without reporting a result.".into(),
+                tr(
+                    lang,
+                    "The cvs worker stopped without reporting a result.",
+                    "cvs 工作线程未报告结果就停止了。",
+                )
+                .into(),
             ));
             msgs.push(Msg::Done(1));
         }
@@ -679,11 +849,16 @@ impl App {
                     if self.stop_requested {
                         stopped = true;
                         self.stop_requested = false;
-                        self.runner.lines.push("Stopped.".into());
-                    } else if code != 0 {
                         self.runner
                             .lines
-                            .push(format!("cvs returned an non-zero error code ({})", code));
+                            .push(tr(lang, "Stopped.", "已停止。").into());
+                    } else if code != 0 {
+                        self.runner.lines.push(trf!(
+                            lang,
+                            "cvs returned an non-zero error code ({code})",
+                            "cvs 返回了非零错误码（{code}）",
+                            code = code
+                        ));
                     }
                     self.runner.finish(code);
                 }
@@ -728,11 +903,18 @@ impl App {
                                     checkout::reopen(
                                         self,
                                         pending,
-                                        "Could not start the checkout. See the Console."
-                                            .to_string(),
+                                        tr(
+                                            lang,
+                                            "Could not start the checkout. See the Console.",
+                                            "无法启动检出。请查看控制台。",
+                                        )
+                                        .to_string(),
                                     );
                                     checkout_failed = true;
-                                    self.status = "Could not start the checkout".into();
+                                    self.set_status(Notice::tr(
+                                        "Could not start the checkout",
+                                        "无法启动检出",
+                                    ));
                                 }
                             }
                             self.credentials_root.clear();
@@ -740,7 +922,7 @@ impl App {
                             let message = if stopped {
                                 "Stopped.".to_string()
                             } else {
-                                command_error(&self.captured)
+                                command_error(&self.captured, lang)
                             };
                             let lower = message.to_ascii_lowercase();
                             let save_failure = lower.contains("home directory")
@@ -749,22 +931,38 @@ impl App {
                                 || lower.contains("access is denied");
                             if let Some(pending) = self.pending_checkout.take() {
                                 let warning = if stopped {
-                                    "Login stopped. The checkout has not run.".to_string()
+                                    tr(
+                                        lang,
+                                        "Login stopped. The checkout has not run.",
+                                        "登录已停止，检出尚未执行。",
+                                    )
+                                    .to_string()
                                 } else if save_failure {
-                                    format!(
-                                        "The server accepted the password, but cvs could not save it in .cvspass. Check that your home folder is writable, then try again. ({message})"
+                                    trf!(
+                                        lang,
+                                        "The server accepted the password, but cvs could not save it in .cvspass. Check that your home folder is writable, then try again. ({message})",
+                                        "服务器接受了密码，但 cvs 无法将其保存在 .cvspass 中。请检查主文件夹是否可写，然后重试。（{message}）",
+                                        message = message
                                     )
                                 } else {
-                                    format!("Login failed: {message}")
+                                    trf!(
+                                        lang,
+                                        "Login failed: {message}",
+                                        "登录失败：{message}",
+                                        message = message
+                                    )
                                 };
                                 checkout::reopen(self, pending, warning);
                             }
                             checkout_failed = true;
-                            self.status = if stopped {
-                                "Login stopped".into()
+                            self.set_status(if stopped {
+                                Notice::tr("Login stopped", "登录已停止")
                             } else {
-                                "Login failed — see the Checkout window".into()
-                            };
+                                Notice::tr(
+                                    "Login failed — see the Checkout window",
+                                    "登录失败——请查看“检出”窗口",
+                                )
+                            });
                         }
                     }
                     LoginPurpose::Modules { root } => {
@@ -772,27 +970,44 @@ impl App {
                             if !checkout::start_module_list(self, root) {
                                 checkout::warn_dialog(
                                     self,
-                                    "Could not start the module list. See the Console.",
+                                    tr(
+                                        lang,
+                                        "Could not start the module list. See the Console.",
+                                        "无法启动模块列表读取。请查看控制台。",
+                                    ),
                                 );
                             }
                             self.credentials_root.clear();
                         } else {
                             let message = if stopped {
-                                "Stopped.".to_string()
+                                tr(lang, "Stopped.", "已停止。").to_string()
                             } else {
-                                command_error(&self.captured)
+                                command_error(&self.captured, lang)
                             };
                             let warning = if stopped {
-                                "Login stopped. The module list has not run.".to_string()
+                                tr(
+                                    lang,
+                                    "Login stopped. The module list has not run.",
+                                    "登录已停止，模块列表尚未读取。",
+                                )
+                                .to_string()
                             } else {
-                                format!("Login failed: {message}")
+                                trf!(
+                                    lang,
+                                    "Login failed: {message}",
+                                    "登录失败：{message}",
+                                    message = message
+                                )
                             };
                             checkout::warn_dialog(self, warning);
-                            self.status = if stopped {
-                                "Login stopped".into()
+                            self.set_status(if stopped {
+                                Notice::tr("Login stopped", "登录已停止")
                             } else {
-                                "Login failed — see the Checkout window".into()
-                            };
+                                Notice::tr(
+                                    "Login failed — see the Checkout window",
+                                    "登录失败——请查看“检出”窗口",
+                                )
+                            });
                         }
                     }
                     LoginPurpose::Credentials { retry } => {
@@ -804,39 +1019,48 @@ impl App {
                                 let dir = retry.dir.clone();
                                 let request = retry.request.clone();
                                 if self.start_in(dir, request, OutputKind::Console) {
-                                    self.status = "Retrying…".into();
+                                    self.set_status(Notice::tr("Retrying…", "正在重试…"));
                                 } else {
                                     credentials::open_retry(self, retry);
                                     if let Some(Dialog::Credentials(state)) = self.dialog.as_mut() {
-                                        state.warning =
-                                            "Could not start the command. See the Console.".into();
+                                        state.warning = tr(
+                                            lang,
+                                            "Could not start the command. See the Console.",
+                                            "无法启动命令。请查看控制台。",
+                                        )
+                                        .into();
                                     }
                                 }
                             } else {
                                 if matches!(self.dialog, Some(Dialog::Credentials(_))) {
                                     self.dialog = None;
                                 }
-                                self.status = "Logged in".into();
+                                self.set_status(Notice::tr("Logged in", "已登录"));
                             }
                             self.credentials_root.clear();
                         } else {
                             let message = if stopped {
-                                "Stopped.".to_string()
+                                tr(lang, "Stopped.", "已停止。").to_string()
                             } else {
-                                command_error(&self.captured)
+                                command_error(&self.captured, lang)
                             };
                             if let Some(Dialog::Credentials(state)) = self.dialog.as_mut() {
                                 state.warning = if stopped {
-                                    "Login stopped.".to_string()
+                                    tr(lang, "Login stopped.", "登录已停止。").to_string()
                                 } else {
-                                    format!("Login failed: {message}")
+                                    trf!(
+                                        lang,
+                                        "Login failed: {message}",
+                                        "登录失败：{message}",
+                                        message = message
+                                    )
                                 };
                             }
-                            self.status = if stopped {
-                                "Login stopped".into()
+                            self.set_status(if stopped {
+                                Notice::tr("Login stopped", "登录已停止")
                             } else {
-                                "Login failed".into()
-                            };
+                                Notice::tr("Login failed", "登录失败")
+                            });
                         }
                     }
                 }
@@ -862,46 +1086,86 @@ impl App {
                     }
                     self.pending_checkout = None;
                     self.go_to(dir);
-                    self.status = format!("Checked out into {}", self.dir.display());
+                    let path = self.dir.display().to_string();
+                    self.set_status(Notice::new(move |lang| {
+                        trf!(
+                            lang,
+                            "Checked out into {path}",
+                            "已检出到 {path}",
+                            path = path
+                        )
+                    }));
                     moved = true;
                 } else {
                     checkout_failed = true;
                     let message = if stopped {
                         "Stopped.".to_string()
                     } else {
-                        command_error(&self.captured)
+                        command_error(&self.captured, lang)
                     };
                     if let Some(pending) = self.pending_checkout.take() {
                         let warning = if stopped {
-                            "Checkout stopped. The folder may be partial; click Checkout to retry."
-                                .to_string()
+                            tr(
+                                lang,
+                                "Checkout stopped. The folder may be partial; click Checkout to retry.",
+                                "检出已停止。文件夹可能不完整；请点击“检出”重试。",
+                            )
+                            .to_string()
                         } else if needs_password(&message) {
-                            format!(
-                                "No saved password for this root. Enter the password above and click Checkout again. ({message})"
+                            trf!(
+                                lang,
+                                "No saved password for this root. Enter the password above and click Checkout again. ({message})",
+                                "此根路径没有已保存的密码。请在上方输入密码，然后再次点击“检出”。（{message}）",
+                                message = message
                             )
                         } else {
-                            format!("Checkout failed: {message}")
+                            trf!(
+                                lang,
+                                "Checkout failed: {message}",
+                                "检出失败：{message}",
+                                message = message
+                            )
                         };
                         checkout::reopen(self, pending, warning);
-                        self.status = if stopped {
-                            "Checkout stopped".into()
+                        self.set_status(if stopped {
+                            Notice::tr("Checkout stopped", "检出已停止")
                         } else {
-                            "Checkout failed — see the Checkout window".into()
-                        };
+                            Notice::tr(
+                                "Checkout failed — see the Checkout window",
+                                "检出失败——请查看“检出”窗口",
+                            )
+                        });
                     }
                 }
             }
             if module_list {
                 if stopped {
-                    checkout::warn_dialog(self, "Module list stopped.");
-                    self.status = "Module list stopped".into();
+                    checkout::warn_dialog(
+                        self,
+                        tr(lang, "Module list stopped.", "模块列表读取已停止。"),
+                    );
+                    self.set_status(Notice::tr("Module list stopped", "模块列表读取已停止"));
                 } else if exit_code == Some(0) {
                     checkout::warn_dialog(self, "");
-                    self.status = "Module list is in the Console".into();
+                    self.set_status(Notice::tr(
+                        "Module list is in the Console",
+                        "模块列表已显示在控制台中",
+                    ));
                 } else {
-                    let message = command_error(&self.captured);
-                    checkout::warn_dialog(self, format!("Could not list modules: {message}"));
-                    self.status = "Could not list modules — see the Console".into();
+                    let message = command_error(&self.captured, lang);
+                    checkout::warn_dialog(
+                        self,
+                        trf!(
+                            lang,
+                            "Could not list modules: {message}",
+                            "无法列出模块：{message}",
+                            message = message
+                        ),
+                    );
+                    self.set_status(Notice::tr(
+                        "Could not list modules — see the Console",
+                        "无法列出模块——请查看控制台",
+                    ));
                 }
             }
             // A normal command that stopped before its request began for a missing or
@@ -915,7 +1179,7 @@ impl App {
                 && !module_list
                 && self.dialog.is_none()
             {
-                let message = command_error(&self.captured);
+                let message = command_error(&self.captured, lang);
                 if needs_password(&message) {
                     if let Some(retry) = self.last_command.take() {
                         credentials::open_retry(self, retry);
@@ -924,7 +1188,7 @@ impl App {
             }
             if let Some(wait) = self.history_waiting.take() {
                 let history = History::parse(&wait.file, &self.captured);
-                let error = first_error(&self.captured);
+                let error = first_error(&self.captured, lang);
                 log::info!(
                     target: "cvsdesk::history",
                     "id={} revisions={} tags={} error={}",
@@ -935,7 +1199,7 @@ impl App {
                 );
                 if history.revisions.is_empty() {
                     let message = if error.is_empty() {
-                        "No revisions returned".to_string()
+                        tr(lang, "No revisions returned", "未返回任何修订版本").to_string()
                     } else {
                         error
                     };
@@ -946,7 +1210,16 @@ impl App {
                             }
                         }
                     } else {
-                        self.status = format!("No history for {}: {}", wait.file, message);
+                        let file = wait.file.clone();
+                        self.set_status(Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "No history for “{file}”: {message}",
+                                "没有“{file}”的历史记录：{message}",
+                                file = file,
+                                message = message
+                            )
+                        }));
                     }
                 } else if wait.refresh {
                     if let Some(Dialog::History(state)) = self.dialog.as_mut() {
@@ -981,7 +1254,7 @@ impl App {
                         let error = if code == 0 {
                             String::new()
                         } else {
-                            first_error(&self.captured)
+                            first_error(&self.captured, lang)
                         };
                         log::info!(
                             target: "cvsdesk::tags",
@@ -1021,7 +1294,7 @@ impl App {
                         let error = if code == 0 {
                             String::new()
                         } else {
-                            first_error(&self.captured)
+                            first_error(&self.captured, lang)
                         };
                         log::info!(
                             target: "cvsdesk::tags",
@@ -1042,7 +1315,12 @@ impl App {
                                     None => {
                                         state.detail = None;
                                         state.detail_error = if error.is_empty() {
-                                            "No revision details for this tag.".to_string()
+                                            tr(
+                                                lang,
+                                                "No revision details for this tag.",
+                                                "此标签没有修订版本详情。",
+                                            )
+                                            .to_string()
                                         } else {
                                             error
                                         };
@@ -1069,7 +1347,7 @@ impl App {
                             // Nothing changed, so there is nothing to read again. Keep
                             // cvs's first error line in the window instead of clearing it
                             // with a refresh query.
-                            let error = first_error(&self.captured);
+                            let error = first_error(&self.captured, lang);
                             if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
                                 state.loading = false;
                                 state.error = error;
@@ -1093,23 +1371,34 @@ impl App {
                         code,
                         arrived
                     );
-                    self.status = if stopped || code != 0 {
-                        format!(
-                            "Could not fetch {} from the server: {}",
-                            plan.file,
-                            command_error(&self.captured)
-                        )
+                    if stopped || code != 0 {
+                        let file = plan.file.clone();
+                        let detail = command_error(&self.captured, lang);
+                        self.set_status(Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "Could not fetch “{file}” from the server: {detail}",
+                                "无法从服务器获取“{file}”：{detail}",
+                                file = file,
+                                detail = detail
+                            )
+                        }));
                     } else {
-                        format!(
-                            "The server did not send {}; the request was not run",
-                            plan.file
-                        )
-                    };
+                        let file = plan.file.clone();
+                        self.set_status(Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "The server did not send “{file}”; the request was not run",
+                                "服务器未发送“{file}”；未执行请求",
+                                file = file
+                            )
+                        }));
+                    }
                     if plan.dir == self.dir {
                         self.refresh_remote_listing();
                     }
                 } else if plan.dir != self.dir {
-                    self.status = "The folder changed; the request was not run".into();
+                    self.set_status(folder_changed());
                 } else {
                     log::info!(target: "cvsdesk::ui", "action=get-then result=ok");
                     self.after_get = Some(plan);
@@ -1173,18 +1462,21 @@ impl App {
         if let Some(Dialog::Tags(state)) = self.dialog.as_mut() {
             state.loading = false;
         }
+        let lang = self.lang;
         if was_history {
             if let Some(Dialog::History(state)) = self.dialog.as_mut() {
-                state.set_error("Stopped.".into());
+                state.set_error(tr(lang, "Stopped.", "已停止。").into());
             }
         }
         self.runner.stop();
         self.stop_requested = was_running;
-        self.runner.lines.push("Stop requested.".into());
+        self.runner
+            .lines
+            .push(tr(lang, "Stop requested.", "已请求停止。").into());
         if was_running {
-            self.status = "CVS stopped".into();
+            self.set_status(Notice::tr("CVS stopped", "CVS 已停止"));
         } else {
-            self.status = "No command was running".into();
+            self.set_status(Notice::tr("No command was running", "没有正在运行的命令"));
         }
     }
 
@@ -1203,38 +1495,52 @@ impl App {
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=open-folder"
             );
-            self.status = "Stop cvs before opening another folder".into();
+            self.set_status(Notice::tr(
+                "Stop cvs before opening another folder",
+                "请先停止 cvs，再打开其他文件夹",
+            ));
             return;
         }
         self.address_editing = false;
         self.address = self.dir.display().to_string();
+        let lang = self.lang;
         let picked = rfd::FileDialog::new()
-            .set_title("Open folder")
+            .set_title(tr(lang, "Open folder", "打开文件夹"))
             .set_directory(&self.dir)
             .set_parent(frame)
             .pick_folder();
         if let Some(dir) = picked {
             self.go_to(dir);
-            self.runner
-                .lines
-                .push(format!("Folder: {}", self.dir.display()));
+            let folder = self.dir.display().to_string();
+            self.runner.lines.push(trf!(
+                lang,
+                "Folder: {folder}",
+                "文件夹：{folder}",
+                folder = folder
+            ));
         }
     }
 
     pub(super) fn explore(&mut self) {
         let dir = self.dir.display().to_string();
+        let lang = self.lang;
         match std::process::Command::new("explorer.exe").arg(&dir).spawn() {
-            Ok(_) => self
-                .runner
-                .lines
-                .push(format!("Opening '{}' in the file browser", dir)),
+            Ok(_) => self.runner.lines.push(trf!(
+                lang,
+                "Opening “{dir}” in the file browser",
+                "正在文件资源管理器中打开“{dir}”",
+                dir = dir
+            )),
             Err(error) => {
                 log::warn!(
                     target: "cvsdesk::ui",
                     "action=explore result=error {}",
                     cvsdesk::diag::io_error(&error)
                 );
-                self.status = "Could not open the folder in Explorer".into();
+                self.set_status(Notice::tr(
+                    "Could not open the folder in Explorer",
+                    "无法在资源管理器中打开该文件夹",
+                ));
             }
         }
     }
@@ -1257,29 +1563,41 @@ impl App {
     /// Open the entry's folder in Explorer with the entry itself selected.
     pub(super) fn reveal_in_explorer(&mut self, name: &str) {
         let path = self.dir.join(name);
+        let lang = self.lang;
         match std::process::Command::new("explorer.exe")
             .arg("/select,")
             .arg(&path)
             .spawn()
         {
-            Ok(_) => self
-                .runner
-                .lines
-                .push(format!("Showing '{}' in the file browser", path.display())),
+            Ok(_) => {
+                let file = path.display().to_string();
+                self.runner.lines.push(trf!(
+                    lang,
+                    "Showing “{file}” in the file browser",
+                    "正在文件资源管理器中显示“{file}”",
+                    file = file
+                ));
+            }
             Err(error) => {
                 log::warn!(
                     target: "cvsdesk::ui",
                     "action=reveal result=error {}",
                     cvsdesk::diag::io_error(&error)
                 );
-                self.status = "Could not show the file in Explorer".into();
+                self.set_status(Notice::tr(
+                    "Could not show the file in Explorer",
+                    "无法在资源管理器中显示该文件",
+                ));
             }
         }
     }
 
     pub(super) fn edit_selected(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected file is on the server; check it out first".into();
+            self.set_status(Notice::tr(
+                "The selected file is on the server; check it out first",
+                "所选文件位于服务器上；请先检出",
+            ));
             return;
         }
         let names = self.selected_local_names();
@@ -1290,16 +1608,22 @@ impl App {
     /// menu's fetch path names its files directly, because the row list is read again
     /// while the fetch runs.
     pub(super) fn open_names(&mut self, names: &[String]) {
+        let lang = self.lang;
         for n in names {
             let path = self.dir.join(n);
             // The shell resolves a relative path against the process folder, not the
             // working copy's folder, so the path is made absolute first.
             let path = std::path::absolute(&path).unwrap_or(path);
             match crate::app::shell::open(&path) {
-                Ok(_) => self
-                    .runner
-                    .lines
-                    .push(format!("Opening {}", path.display())),
+                Ok(_) => {
+                    let file = path.display().to_string();
+                    self.runner.lines.push(trf!(
+                        lang,
+                        "Opening {file}",
+                        "正在打开 {file}",
+                        file = file
+                    ));
+                }
                 Err(error) => {
                     // One line for the action, not one per selected file, and no path:
                     // the reason is the diagnosis.
@@ -1308,7 +1632,7 @@ impl App {
                         "action=open result=error reason={}",
                         error
                     );
-                    self.status = "Could not open the file".into();
+                    self.set_status(Notice::tr("Could not open the file", "无法打开该文件"));
                     break;
                 }
             }
@@ -1317,14 +1641,12 @@ impl App {
 
     pub(super) fn checked_out_edit(&mut self) {
         if self.selection_is_all_remote() {
-            self.status = "The selected rows are on the server; check them out first".into();
+            self.set_status(selected_on_server());
             return;
         }
         let files = self.selected_local_names();
         if !self.selected.is_empty() && files.is_empty() {
-            self.status =
-                "The selected rows are hidden by the current filter; clear it or select visible rows"
-                    .into();
+            self.set_status(selected_hidden());
             return;
         }
         let mut req = CommandRequest::new(Cmd::Edit);
@@ -1337,16 +1659,23 @@ impl App {
     /// let the normal folder navigation show it. Its files stay on the server and are
     /// listed as `On server` until an update fetches them.
     pub(super) fn ensure_and_open_dir(&mut self, name: String) {
+        let lang = self.lang;
         if self.runner.running || self.loading.is_some() {
             log::debug!(
                 target: "cvsdesk::command",
                 "phase=refused reason=busy from=new-folder"
             );
-            self.status = "Wait for the running command or folder read to finish".into();
+            self.set_status(Notice::tr(
+                "Wait for the running command or folder read to finish",
+                "请等待正在运行的命令或文件夹读取完成",
+            ));
             return;
         }
         if !self.has_cvs || self.repository.trim().is_empty() {
-            self.status = "This folder is not a CVS working copy".into();
+            self.set_status(Notice::tr(
+                "This folder is not a CVS working copy",
+                "此文件夹不是 CVS 工作副本",
+            ));
             return;
         }
         let path = self.dir.join(&name);
@@ -1356,15 +1685,33 @@ impl App {
         }
         match cvsdesk::cvs_client::work::skeleton::ensure_child(&self.dir, &name) {
             Ok(_) => {
-                self.runner.lines.push(format!(
-                    "Created empty folder: {} (files stay on the server)",
-                    name
+                self.runner.lines.push(trf!(
+                    lang,
+                    "Created empty folder: {name} (files stay on the server)",
+                    "已创建空文件夹：{name}（文件仍保留在服务器上）",
+                    name = name
                 ));
-                self.status = format!("Created empty folder: {}", name);
+                let folder = name.clone();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(
+                        lang,
+                        "Created empty folder: {folder}",
+                        "已创建空文件夹：{folder}",
+                        folder = folder
+                    )
+                }));
                 self.go_to(path);
             }
             Err(error) => {
-                self.status = format!("Could not create folder: {}", error);
+                let detail = error.to_string();
+                self.set_status(Notice::new(move |lang| {
+                    trf!(
+                        lang,
+                        "Could not create folder: {detail}",
+                        "无法创建文件夹：{detail}",
+                        detail = detail
+                    )
+                }));
             }
         }
     }
@@ -1372,6 +1719,7 @@ impl App {
     /// Move exactly `names` to the trash. The confirmation window calls this with the
     /// names it showed, so a newer selection cannot change what is deleted.
     pub(super) fn trash_names(&mut self, names: Vec<String>) {
+        let lang = self.lang;
         let mut index = Entries::read(&self.dir).ok();
         let mut drop_records: Vec<String> = Vec::new();
         let mut records_to_report: Vec<String> = Vec::new();
@@ -1391,27 +1739,38 @@ impl App {
                     records_to_report.push(name.clone());
                     deleted.insert(name.clone());
                 } else {
-                    self.runner
-                        .lines
-                        .push(format!("Not found: {}", path.display()));
+                    let file = path.display().to_string();
+                    self.runner.lines.push(trf!(
+                        lang,
+                        "Not found: {file}",
+                        "未找到：{file}",
+                        file = file
+                    ));
                 }
                 continue;
             }
             match crate::app::trash::move_to_trash(&path) {
                 Ok(()) => {
-                    self.runner
-                        .lines
-                        .push(format!("Moved to the trash: {}", path.display()));
+                    let file = path.display().to_string();
+                    self.runner.lines.push(trf!(
+                        lang,
+                        "Moved to the trash: {file}",
+                        "已移到回收站：{file}",
+                        file = file
+                    ));
                     deleted.insert(name.clone());
                     if is_folder_record {
                         drop_records.push(name.clone());
                     }
                 }
                 Err(error) => {
-                    self.runner.lines.push(format!(
-                        "Cannot move to the trash: {} ({})",
-                        path.display(),
-                        error
+                    let file = path.display().to_string();
+                    self.runner.lines.push(trf!(
+                        lang,
+                        "Cannot move to the trash: {file} ({detail})",
+                        "无法移到回收站：{file}（{detail}）",
+                        file = file,
+                        detail = error
                     ));
                 }
             }
@@ -1425,15 +1784,21 @@ impl App {
                 match entries.write(&self.dir, codec::for_dir(&self.dir)) {
                     Ok(()) => {
                         for name in &records_to_report {
-                            self.runner
-                                .lines
-                                .push(format!("Removed the folder entry: {}", name));
+                            self.runner.lines.push(trf!(
+                                lang,
+                                "Removed the folder entry: {name}",
+                                "已移除文件夹条目：{name}",
+                                name = name
+                            ));
                         }
                     }
                     Err(error) => {
-                        self.runner
-                            .lines
-                            .push(format!("Cannot write CVS/Entries: {}", error));
+                        self.runner.lines.push(trf!(
+                            lang,
+                            "Cannot write CVS/Entries: {detail}",
+                            "无法写入 CVS/Entries：{detail}",
+                            detail = error
+                        ));
                         // The records are still there, so their rows must stay too.
                         for name in &drop_records {
                             deleted.remove(name);
@@ -1484,10 +1849,55 @@ impl App {
         self.order.clear();
         self.order_dirty = true;
         self.counts = self.count_states();
-        self.status = format!(
-            "{} file(s) in this folder",
-            self.rows.iter().filter(|row| !row.is_dir).count()
-        );
+        let files = self.rows.iter().filter(|row| !row.is_dir).count();
+        self.set_status(Notice::new(move |lang| match lang {
+            Language::En if files == 1 => {
+                trf!(lang, "1 file in this folder", "此文件夹中有 1 个文件")
+            }
+            _ => trf!(
+                lang,
+                "{count} files in this folder",
+                "此文件夹中有 {count} 个文件",
+                count = files
+            ),
+        }));
+    }
+}
+
+fn selected_on_server() -> Notice {
+    Notice::tr(
+        "The selected rows are on the server; check them out first",
+        "所选行位于服务器上；请先检出",
+    )
+}
+
+fn selected_hidden() -> Notice {
+    Notice::tr(
+        "The selected rows are hidden by the current filter; clear it or select visible rows",
+        "所选行已被当前筛选隐藏；请清除筛选或选择可见的行",
+    )
+}
+
+fn folder_changed() -> Notice {
+    Notice::tr(
+        "The folder changed; the request was not run",
+        "文件夹已更改；未执行请求",
+    )
+}
+
+fn count_files(lang: Language, count: usize) -> String {
+    if lang == Language::En && count == 1 {
+        "1 file".to_string()
+    } else {
+        trf!(lang, "{count} files", "{count} 个文件", count = count)
+    }
+}
+
+fn count_items(lang: Language, count: usize) -> String {
+    if lang == Language::En && count == 1 {
+        "1 item".to_string()
+    } else {
+        trf!(lang, "{count} items", "{count} 项", count = count)
     }
 }
 
@@ -1552,18 +1962,18 @@ fn rollback_entry(plan: &GetThen) {
 }
 
 /// The first line of a failed reply, for the small error line inside a dialog.
-fn first_error(lines: &[String]) -> String {
+fn first_error(lines: &[String], lang: Language) -> String {
     lines
         .iter()
         .find(|line| !line.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| "cvs failed".to_string())
+        .unwrap_or_else(|| tr(lang, "cvs failed", "cvs ????").to_string())
 }
 
 /// The line a person should read when a command fails. A login greets the reader before
 /// it fails, and a checkout prints progress first, so the first non-empty line is often
 /// not the error.
-fn command_error(lines: &[String]) -> String {
+fn command_error(lines: &[String], lang: Language) -> String {
     // `cvs [login aborted]: ...` is the line worth showing, before any progress or status
     // line that happens to contain another keyword.
     if let Some(line) = lines
@@ -1596,7 +2006,7 @@ fn command_error(lines: &[String]) -> String {
         })
         .or_else(|| lines.iter().rev().find(|line| !line.trim().is_empty()))
         .cloned()
-        .unwrap_or_else(|| "cvs failed".to_string())
+        .unwrap_or_else(|| tr(lang, "cvs failed", "cvs ????").to_string())
 }
 
 /// The request to replay after a login. Only a foreground command in the window's folder
@@ -1651,7 +2061,7 @@ mod tests {
             "cvs [login aborted]: authorization failed".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [login aborted]: authorization failed"
         );
     }
@@ -1726,7 +2136,7 @@ mod tests {
             "cvs [checkout aborted]: cannot find module".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [checkout aborted]: cannot find module"
         );
     }
@@ -1738,7 +2148,7 @@ mod tests {
             "cvs [login aborted]: authorization failed".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [login aborted]: authorization failed"
         );
     }
@@ -1750,7 +2160,7 @@ mod tests {
             "cvs [checkout aborted]: cannot find module".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [checkout aborted]: cannot find module"
         );
     }
@@ -1762,7 +2172,7 @@ mod tests {
             "cvs [checkout aborted]: cannot find module".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [checkout aborted]: cannot find module"
         );
 
@@ -1770,7 +2180,10 @@ mod tests {
             "U failed_test.rs".to_string(),
             "cvs checkout: cannot find module".to_string(),
         ];
-        assert_eq!(command_error(&lines), "cvs checkout: cannot find module");
+        assert_eq!(
+            command_error(&lines, Language::En),
+            "cvs checkout: cannot find module"
+        );
     }
 
     #[test]
@@ -1780,7 +2193,7 @@ mod tests {
             "cvs [login aborted]: authorization failed".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [login aborted]: authorization failed"
         );
     }
@@ -1792,7 +2205,7 @@ mod tests {
             "cvs [checkout aborted]: cannot find module".to_string(),
         ];
         assert_eq!(
-            command_error(&lines),
+            command_error(&lines, Language::En),
             "cvs [checkout aborted]: cannot find module"
         );
     }
@@ -1800,6 +2213,6 @@ mod tests {
     #[test]
     fn without_a_keyword_the_last_line_is_the_best_guess() {
         let lines = vec!["one".to_string(), "the last".to_string()];
-        assert_eq!(command_error(&lines), "the last");
+        assert_eq!(command_error(&lines, Language::En), "the last");
     }
 }
