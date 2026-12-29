@@ -111,10 +111,16 @@ impl WorkWriter {
             .split('/')
             .filter(|part| !part.is_empty() && *part != ".")
             .collect();
+        // The repository line names a file: its last part is the file name. The
+        // folders still to create are the trailing local parts of `update_dir`;
+        // everything before them is the repository path the first folder needs.
+        let repo_dirs = rel_parts.len().saturating_sub(1);
+        let prefix = repo_dirs.saturating_sub(parts.len() - 1);
         for depth in 0..parts.len() {
             let key = parts[..=depth].join("/");
-            let relative_here = if rel_parts.len() >= depth + 1 {
-                rel_parts[..=depth].join("/")
+            let end = (prefix + depth).min(repo_dirs);
+            let relative_here = if end > 0 {
+                rel_parts[..end].join("/")
             } else {
                 relative.clone()
             };
@@ -550,6 +556,49 @@ mod tests {
         writer.finish().unwrap();
         let entries = std::fs::read_to_string(base.join("CVS").join("Entries")).unwrap();
         assert!(entries.contains("/a.txt/1.2/"), "{}", entries);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_child_folder_under_a_multi_segment_root_keeps_its_whole_repository_path() {
+        let base = scratch("multi-segment-root");
+        std::fs::create_dir_all(base.join("CVS")).unwrap();
+        std::fs::write(base.join("CVS").join("Repository"), "sampleproj/main\n").unwrap();
+        let root = Root::parse(":pserver:ann@host:/srv/cvs/project").unwrap();
+        let mut writer = WorkWriter::new(&base, root);
+        writer
+            .write_file(
+                FileKind::Updated,
+                "shell/alpha/team/app/tools/",
+                "/srv/cvs/project/sampleproj/main/shell/alpha/team/app/tools/report.start",
+                "/report.start/1.2/Tue Nov 24 09:52:53 2026//",
+                "u=rw,g=rw,o=rw",
+                b"run\n",
+                None,
+            )
+            .unwrap();
+        writer.finish().unwrap();
+
+        let repository = |relative: &str| {
+            std::fs::read_to_string(base.join(relative).join("CVS").join("Repository"))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(repository("shell"), "sampleproj/main/shell");
+        assert_eq!(repository("shell/alpha"), "sampleproj/main/shell/alpha");
+        assert_eq!(
+            repository("shell/alpha/team"),
+            "sampleproj/main/shell/alpha/team"
+        );
+        assert_eq!(
+            repository("shell/alpha/team/app"),
+            "sampleproj/main/shell/alpha/team/app"
+        );
+        assert_eq!(
+            repository("shell/alpha/team/app/tools"),
+            "sampleproj/main/shell/alpha/team/app/tools"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
