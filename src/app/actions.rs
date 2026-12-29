@@ -318,12 +318,20 @@ impl App {
         });
     }
 
-    /// Update this folder and everything below it, whatever is selected. cvs updates
-    /// recursively when the command line names no files, so the menu item exists for
-    /// the common case of wanting the whole folder without clearing the selection.
-    /// `-d` also creates the subfolders a shallow checkout left on the server.
+    /// Update the selected local items, or this folder and its subfolders when nothing
+    /// is selected. `-d` also creates the subfolders a shallow checkout left on the
+    /// server.
     pub(super) fn update_whole_folder(&mut self) {
+        if self.selection_is_all_remote() {
+            self.set_status(selected_on_server());
+            return;
+        }
+        if !self.selected.is_empty() && self.selected_local_names().is_empty() {
+            self.set_status(selected_hidden());
+            return;
+        }
         let mut req = CommandRequest::new(Cmd::Update);
+        req.files = self.selected_local_names();
         req.extra = vec!["-d".to_string()];
         self.start(req, OutputKind::Console);
     }

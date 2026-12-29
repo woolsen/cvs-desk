@@ -246,11 +246,15 @@ impl App {
                             ui.close();
                         }
                         if ui
-                            .button(tr(lang, "Update All (This Folder)", "更新全部（此文件夹）"))
+                            .button(tr(
+                                lang,
+                                "Update All (Including New Folders)",
+                                "更新全部（含新文件夹）",
+                            ))
                             .on_hover_text(tr(
                                 lang,
-                                "Update this folder and its subfolders, whatever is selected",
-                                "更新此文件夹及其子文件夹，忽略当前选择",
+                                "Update the selected items, or this folder and its subfolders when nothing is selected. New subfolders on the server are created too",
+                                "更新选中的项目；未选中时更新此文件夹及其子文件夹。服务器上新增的子文件夹也会一并创建",
                             ))
                             .clicked()
                         {

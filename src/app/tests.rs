@@ -1588,9 +1588,23 @@ fn the_checked_out_file_record_names_its_revision() {
 }
 
 #[test]
-fn update_all_ignores_the_selection() {
+fn update_all_updates_only_the_selected_folder() {
+    let mut app = app_with_rows(vec![row("alpha", true), row("beta.txt", false)]);
+    app.selected = HashSet::from([0]);
+
+    app.update_whole_folder();
+
+    assert_eq!(
+        app.runner.lines.first().map(String::as_str),
+        Some("$ cvs -q -z9 update -d alpha"),
+        "{:?}",
+        app.runner.lines
+    );
+}
+
+#[test]
+fn update_all_without_a_selection_updates_the_current_folder() {
     let mut app = app_with_rows(vec![row("a.txt", false), row("b.txt", false)]);
-    app.selected = HashSet::from([0, 1]);
 
     app.update_whole_folder();
 
@@ -1599,6 +1613,26 @@ fn update_all_ignores_the_selection() {
         Some("$ cvs -q -z9 update -d"),
         "{:?}",
         app.runner.lines
+    );
+}
+
+#[test]
+fn update_all_does_nothing_for_a_server_only_selection() {
+    let mut app = app_with_rows(vec![row("a.txt", false)]);
+    app.apply_remote_listing(Listing {
+        files: vec!["b.txt".to_string()],
+        dirs: Vec::new(),
+        ..Default::default()
+    });
+    app.selected = HashSet::from([1]);
+
+    app.update_whole_folder();
+
+    assert!(app.runner.lines.is_empty(), "{:?}", app.runner.lines);
+    assert!(
+        app.status_text().contains("on the server"),
+        "{}",
+        app.status_text()
     );
 }
 
