@@ -1081,7 +1081,16 @@ impl App {
         if ctx.text_edit_focused() {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+        let text_field_was_focused = ctx
+            .data(|d| d.get_temp::<bool>(egui::Id::unique("file-list-text-focused")))
+            .unwrap_or(false);
+        if !text_field_was_focused
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.selected.clear();
+            self.anchor = None;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
             if !self.selected.is_empty() {
                 self.request_move_to_trash();
             }
@@ -1419,7 +1428,24 @@ impl App {
                 })
         });
         let out = list.inner;
+        let list_rect = out.inner_rect;
         let offset = out.state.clamped_offset().y;
+        let rows_bottom = list_rect.top() - offset + row_h * self.order.len() as f32;
+        let blank_top = rows_bottom.max(list_rect.top());
+        let blank_clicked = if blank_top < list_rect.bottom() {
+            let blank = egui::Rect::from_min_max(
+                egui::pos2(list_rect.left(), blank_top),
+                list_rect.right_bottom(),
+            );
+            ui.interact(
+                blank,
+                ui.scope_id().with("file-list-blank"),
+                egui::Sense::click(),
+            )
+            .clicked()
+        } else {
+            false
+        };
         let index = (offset / row_h).floor() as usize;
         if let Some(&row_index) = self.order.get(index) {
             self.list_anchor = Some((
@@ -1450,6 +1476,9 @@ impl App {
                 click_selection(&self.order, &self.selected, self.anchor, pos, ctrl, shift);
             self.selected = selection;
             self.anchor = anchor;
+        } else if blank_clicked {
+            self.selected.clear();
+            self.anchor = None;
         }
         if let Some(name) = open_missing_dir {
             self.ensure_and_open_dir(name);
@@ -1457,6 +1486,10 @@ impl App {
         if let Some(dir) = open_dir {
             self.go_to(dir);
         }
+        let text_focused = ui.ctx().text_edit_focused();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::unique("file-list-text-focused"), text_focused);
+        });
     }
 
     /// Carries out a choice from the list's context menu. The menu only records what
@@ -1969,6 +2002,109 @@ mod tests {
     }
 
     #[test]
+    fn escape_clears_the_selection() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("alpha", true), row("beta.txt", false)]);
+        app.selected = HashSet::from([0]);
+        app.anchor = Some(0);
+
+        let _ = run_list(
+            &ctx,
+            &mut app,
+            vec![press(egui::Modifiers::NONE, egui::Key::Escape)],
+        );
+
+        assert!(app.selected.is_empty());
+        assert_eq!(app.anchor, None);
+    }
+
+    #[test]
+    fn escape_in_the_search_box_keeps_the_selection() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+        app.selected = HashSet::from([0]);
+        app.anchor = Some(0);
+        app.open_search();
+
+        let _ = run_list(&ctx, &mut app, Vec::new());
+        let _ = run_list(
+            &ctx,
+            &mut app,
+            vec![press(egui::Modifiers::NONE, egui::Key::Escape)],
+        );
+
+        assert_eq!(app.selected, HashSet::from([0]));
+        assert_eq!(app.anchor, Some(0));
+    }
+
+    #[test]
+    fn escape_in_the_address_bar_keeps_the_selection() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+        app.selected = HashSet::from([0]);
+        app.anchor = Some(0);
+        app.address_editing = true;
+        app.focus_address = true;
+
+        let _ = run_list(&ctx, &mut app, Vec::new());
+        let _ = run_list(
+            &ctx,
+            &mut app,
+            vec![press(egui::Modifiers::NONE, egui::Key::Escape)],
+        );
+
+        assert_eq!(app.selected, HashSet::from([0]));
+        assert_eq!(app.anchor, Some(0));
+    }
+
+    #[test]
+    fn escape_with_the_row_menu_open_keeps_the_selection() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+
+        let _ = open_row_menu(&ctx, &mut app, "alpha.txt");
+        let _ = run_list(
+            &ctx,
+            &mut app,
+            vec![press(egui::Modifiers::NONE, egui::Key::Escape)],
+        );
+
+        assert_eq!(app.selected, HashSet::from([0]));
+    }
+
+    #[test]
+    fn clicking_the_blank_part_of_the_list_clears_the_selection() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("alpha.txt", false)]);
+        app.selected = HashSet::from([0]);
+        app.anchor = Some(0);
+        let frame = run_list(&ctx, &mut app, Vec::new());
+        let row = text_pos(&frame, "alpha.txt").expect("the row is on screen");
+        let at = egui::pos2(row.x, 600.0);
+
+        let _ = click_point(&ctx, &mut app, at);
+
+        assert!(app.selected.is_empty());
+        assert_eq!(app.anchor, None);
+    }
+
+    #[test]
+    fn clicking_a_row_selects_it_instead_of_clearing() {
+        let ctx = list_ctx();
+        let mut app = app_with_rows(vec![row("alpha.txt", false), row("beta.txt", false)]);
+        app.selected = HashSet::from([1]);
+        app.anchor = Some(1);
+        let frame = run_list(&ctx, &mut app, Vec::new());
+        let at =
+            text_pos(&frame, "alpha.txt").expect("the row is on screen") + egui::vec2(6.0, 6.0);
+
+        let _ = click_point(&ctx, &mut app, at);
+
+        assert_eq!(app.selected, HashSet::from([0]));
+        assert_eq!(app.anchor, Some(0));
+    }
+
+    #[test]
     fn alt_left_and_right_walk_the_history() {
         let root = folder_with_file("a.txt", "alt-history");
         let sub = root.join("sub");
@@ -2282,6 +2418,20 @@ mod tests {
         r.tag = tag.into();
         r.timestamp = "Sat Nov 22 09:14:03 2026".into();
         r
+    }
+
+    fn click_point(ctx: &egui::Context, app: &mut App, at: egui::Pos2) -> egui::FullOutput {
+        run_list(ctx, app, vec![egui::Event::PointerMoved(at)]);
+        run_list(
+            ctx,
+            app,
+            vec![egui::Event::PointerMoved(at), primary(at, true)],
+        );
+        run_list(
+            ctx,
+            app,
+            vec![egui::Event::PointerMoved(at), primary(at, false)],
+        )
     }
 
     fn click_heading(ctx: &egui::Context, app: &mut App, label: &str) -> egui::FullOutput {
