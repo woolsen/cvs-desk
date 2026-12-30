@@ -993,6 +993,26 @@ fn window_with_server_names(files: &[&str], dirs: &[&str]) -> App {
     app
 }
 
+/// A minimal working folder with the control files update and skeleton creation read.
+fn working_folder(tag: &str) -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "cvsdesk-update-all-{}-{}-{}",
+        tag,
+        std::process::id(),
+        unique
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("CVS")).unwrap();
+    fs::write(root.join("CVS").join("Root"), ":pserver:ann@host:/repo\n").unwrap();
+    fs::write(root.join("CVS").join("Repository"), "sampleproj/docs\n").unwrap();
+    fs::write(root.join("CVS").join("Entries"), "D\r\n").unwrap();
+    root
+}
+
 /// A folder with only its CVS control files, so every name is still on the server.
 fn folder_with_entries(name: &str, revision: &str) -> PathBuf {
     let unique = std::time::SystemTime::now()
@@ -1619,23 +1639,123 @@ fn update_all_without_a_selection_updates_the_current_folder() {
 }
 
 #[test]
-fn update_all_does_nothing_for_a_server_only_selection() {
-    let mut app = app_with_rows(vec![row("a.txt", false)]);
+fn update_all_fetches_the_selected_server_file() {
+    let root = working_folder("server-file");
+    let mut app = app_with_rows(Vec::new());
+    app.dir = root.clone();
+    app.repository = "sampleproj/docs".into();
     app.apply_remote_listing(Listing {
-        files: vec!["b.txt".to_string()],
-        dirs: Vec::new(),
+        files: vec!["report.txt".to_string()],
         ..Default::default()
     });
-    app.selected = HashSet::from([1]);
+    app.selected = HashSet::from([0]);
+
+    app.update_whole_folder();
+
+    assert_eq!(
+        app.runner.lines.first().map(String::as_str),
+        Some("$ cvs -q -z9 update -d report.txt"),
+        "{:?}",
+        app.runner.lines
+    );
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(
+        entries.contains("report.txt"),
+        "the placeholder record lets cvs fetch the file: {entries:?}"
+    );
+
+    app.stop();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn update_all_fetches_the_selected_server_folder() {
+    let root = working_folder("server-folder");
+    let mut app = app_with_rows(Vec::new());
+    app.dir = root.clone();
+    app.repository = "sampleproj/docs".into();
+    app.apply_remote_listing(Listing {
+        dirs: vec!["Child".to_string()],
+        ..Default::default()
+    });
+    app.selected = HashSet::from([0]);
+
+    app.update_whole_folder();
+
+    assert_eq!(
+        app.runner.lines.first().map(String::as_str),
+        Some("$ cvs -q -z9 update -d Child"),
+        "{:?}",
+        app.runner.lines
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Child").join("CVS").join("Repository"))
+            .unwrap()
+            .trim_end(),
+        "sampleproj/docs/Child"
+    );
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(entries.contains("D/Child////"), "{entries:?}");
+
+    app.stop();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn update_all_handles_local_and_server_selection_together() {
+    let root = working_folder("mixed");
+    let mut app = app_with_rows(vec![row("a.txt", false)]);
+    app.dir = root.clone();
+    app.repository = "sampleproj/docs".into();
+    app.apply_remote_listing(Listing {
+        files: vec!["b.txt".to_string()],
+        dirs: vec!["sub".to_string()],
+        ..Default::default()
+    });
+    app.selected = HashSet::from([0, 1, 2]);
+
+    app.update_whole_folder();
+
+    assert_eq!(
+        app.runner.lines.first().map(String::as_str),
+        Some("$ cvs -q -z9 update -d a.txt b.txt sub"),
+        "{:?}",
+        app.runner.lines
+    );
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(entries.contains("b.txt"), "{entries:?}");
+    assert!(entries.contains("D/sub////"), "{entries:?}");
+    assert!(root.join("sub").join("CVS").join("Root").is_file());
+
+    app.stop();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn update_all_does_not_fetch_server_rows_in_a_partial_checkout() {
+    let root = working_folder("partial");
+    let mut app = app_with_rows(Vec::new());
+    app.dir = root.clone();
+    app.repository = "sampleproj/docs".into();
+    app.partial_checkout = true;
+    app.apply_remote_listing(Listing {
+        files: vec!["report.txt".to_string()],
+        ..Default::default()
+    });
+    app.selected = HashSet::from([0]);
 
     app.update_whole_folder();
 
     assert!(app.runner.lines.is_empty(), "{:?}", app.runner.lines);
     assert!(
-        app.notice_text().contains("on the server"),
+        app.notice_text().to_lowercase().contains("partial checkout"),
         "{}",
         app.notice_text()
     );
+    let entries = fs::read_to_string(root.join("CVS").join("Entries")).unwrap();
+    assert!(!entries.contains("report.txt"), "{entries:?}");
+
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]

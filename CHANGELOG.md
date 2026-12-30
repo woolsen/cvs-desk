@@ -6,6 +6,12 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Update All (Including New Folders)** now fetches selected server-only items too: a server
+  folder gets an empty working-folder skeleton and is updated with its contents, and a server
+  file gets a placeholder record before its update.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

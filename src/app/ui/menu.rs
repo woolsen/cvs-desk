@@ -253,8 +253,8 @@ impl App {
                             ))
                             .on_hover_text(tr(
                                 lang,
-                                "Update the selected items, or this folder and its subfolders when nothing is selected. New subfolders on the server are created too",
-                                "更新选中的项目；未选中时更新此文件夹及其子文件夹。服务器上新增的子文件夹也会一并创建",
+                                "Update the selected items (including ones still on the server), or this folder and its subfolders when nothing is selected. New subfolders on the server are created too",
+                                "更新选中的项目（包括仍在服务器上的项目）；未选中时更新此文件夹及其子文件夹。服务器上新增的子文件夹也会一并创建",
                             ))
                             .clicked()
                         {

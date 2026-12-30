@@ -77,9 +77,10 @@ working copy into the folder you choose.
    root in the status bar, or let a command stop for the password. The Credentials window
    opens; after Login the command runs again. cvs saves the password in `.cvspass`.
 3. **Modify > Update** brings the folder and its subfolders in line with the repository.
-   `Update All (This Folder)` updates everything whatever is selected. **Modify > Commit…**
-   sends changes back, and **Query > Query Update** previews an update without writing
-   anything.
+   `Update All (Including New Folders)` updates the selected items (fetching server-only
+   files and folders too), or the current folder and its subfolders when nothing is
+   selected. **Modify > Commit…** sends changes back, and **Query > Query Update** previews
+   an update without writing anything.
 
 The bundled `cvs.exe` does the same from a console:
 

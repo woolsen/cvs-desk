@@ -565,6 +565,21 @@ impl App {
             .collect()
     }
 
+    /// The selected rows visible in the current filter, as `(name, origin, is_dir)`,
+    /// sorted by name. Update All applies to these whichever side they live on.
+    pub(super) fn selected_visible_targets(&self) -> Vec<(String, Origin, bool)> {
+        let search = Search::new(&self.search);
+        let mut rows: Vec<(String, Origin, bool)> = self
+            .selected
+            .iter()
+            .filter_map(|i| self.rows.get(*i))
+            .filter(|row| self.row_matches(row, search.as_ref()))
+            .map(|row| (row.name.clone(), row.origin, row.is_dir))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+
     /// The selected names that exist in the working copy and are visible. Commands such
     /// as update, commit or edit must not be given a name that is only on the server or
     /// hidden by the current view.

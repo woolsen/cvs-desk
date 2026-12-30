@@ -318,22 +318,78 @@ impl App {
         });
     }
 
-    /// Update the selected local items, or this folder and its subfolders when nothing
-    /// is selected. `-d` also creates the subfolders a shallow checkout left on the
-    /// server.
+    /// Update the selected items, or this folder and its subfolders when nothing is
+    /// selected. A server-only folder gets an empty working-folder skeleton and a
+    /// server-only file gets a placeholder record first, so `cvs update -d` fetches them
+    /// the same way it updates local items. `-d` also creates the subfolders a shallow
+    /// checkout left on the server.
     pub(super) fn update_whole_folder(&mut self) {
-        if self.selection_is_all_remote() {
-            self.notify_warning(selected_on_server());
-            return;
-        }
-        if !self.selected.is_empty() && self.selected_local_names().is_empty() {
+        let targets = self.selected_visible_targets();
+        if !self.selected.is_empty() && targets.is_empty() {
             self.notify_warning(selected_hidden());
             return;
         }
+        if self.partial_checkout
+            && targets
+                .iter()
+                .any(|(_, origin, _)| *origin == Origin::Remote)
+        {
+            self.notify_warning(partial_checkout_notice());
+            return;
+        }
+        let mut added_entries = Vec::new();
+        for (name, origin, is_dir) in &targets {
+            if *origin != Origin::Remote {
+                continue;
+            }
+            let prepared = if *is_dir {
+                cvsdesk::cvs_client::work::skeleton::ensure_child(&self.dir, name)
+                    .map(|_| false)
+                    .map_err(|error| error.to_string())
+            } else {
+                write_remote_entry(&self.dir, name, "1.1", "")
+            };
+            match prepared {
+                Ok(true) => added_entries.push(name.clone()),
+                Ok(false) => {}
+                Err(detail) => {
+                    for added in &added_entries {
+                        let _ = remove_remote_entry(&self.dir, added);
+                    }
+                    let notice = if *is_dir {
+                        Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "Could not create folder: {detail}",
+                                "无法创建文件夹：{detail}",
+                                detail = detail
+                            )
+                        })
+                    } else {
+                        let file = name.clone();
+                        Notice::new(move |lang| {
+                            trf!(
+                                lang,
+                                "Could not write “{file}” into CVS/Entries: {detail}",
+                                "无法将“{file}”写入 CVS/Entries：{detail}",
+                                file = file,
+                                detail = detail
+                            )
+                        })
+                    };
+                    self.notify_error(notice);
+                    return;
+                }
+            }
+        }
         let mut req = CommandRequest::new(Cmd::Update);
-        req.files = self.selected_local_names();
+        req.files = targets.into_iter().map(|(name, _, _)| name).collect();
         req.extra = vec!["-d".to_string()];
-        self.start(req, OutputKind::Console);
+        if !self.start(req, OutputKind::Console) {
+            for added in &added_entries {
+                let _ = remove_remote_entry(&self.dir, added);
+            }
+        }
     }
 
     /// Read one file's log and open or refresh its window when the reply arrives. The
@@ -541,10 +597,7 @@ impl App {
             ));
         }
         if self.partial_checkout {
-            return Err(Notice::tr(
-                "This is a partial checkout; cvs will not add missing files here. Check the folder out fully first.",
-                "这是部分检出；cvs 不会在此处添加缺失的文件。请先完整检出此文件夹。",
-            ));
+            return Err(partial_checkout_notice());
         }
         if act == AfterGet::Diff && self.selected.len() != 1 {
             return Err(Notice::tr(
@@ -1877,6 +1930,13 @@ fn selected_on_server() -> Notice {
     Notice::tr(
         "The selected rows are on the server; check them out first",
         "所选行位于服务器上；请先检出",
+    )
+}
+
+fn partial_checkout_notice() -> Notice {
+    Notice::tr(
+        "This is a partial checkout; cvs will not add missing files here. Check the folder out fully first.",
+        "这是部分检出；cvs 不会在此处添加缺失的文件。请先完整检出此文件夹。",
     )
 }
 
