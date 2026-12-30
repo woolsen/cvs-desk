@@ -26,7 +26,10 @@ impl App {
     // -- running commands ---------------------------------------------------
 
     pub(super) fn start(&mut self, req: CommandRequest, kind: OutputKind) -> bool {
-        self.start_in(self.dir.clone(), req, kind)
+        // With no folder open only a login or module list reaches here (from Checkout);
+        // it needs a real working directory, so use the same neutral base as the dialog.
+        let dir = self.base_dir();
+        self.start_in(dir, req, kind)
     }
 
     /// Start one command in `dir` instead of the folder the window is showing. File
@@ -1545,8 +1548,31 @@ impl App {
     pub(super) fn open_dialog(&mut self, d: Dialog) {
         // A dialog owns the keyboard now; do not leave a half-typed path behind it.
         self.address_editing = false;
-        self.address = self.dir.display().to_string();
+        if self.has_folder {
+            self.address = self.dir.display().to_string();
+        } else {
+            self.address.clear();
+        }
         self.dialog = Some(d);
+    }
+
+    /// Open the Checkout window for the folder on screen, or for the neutral base folder
+    /// when the window starts with no folder open.
+    pub(super) fn open_checkout_dialog(&mut self) {
+        let mut state = crate::app::dialogs::checkout::CheckoutDialog::new(
+            "",
+            self.prefs.checkout_ro,
+            self.default_connection(),
+        );
+        if let Some(last) = &self.last_checkout {
+            last.restore(&mut state);
+        }
+        if !self.has_folder {
+            state.base = Some(self.base_dir());
+            state.base_has_cvs = Some(false);
+            state.base_root = Some(String::new());
+        }
+        self.open_dialog(Dialog::Checkout(Box::new(state)));
     }
 
     // -- local actions ------------------------------------------------------
@@ -1564,14 +1590,20 @@ impl App {
             return;
         }
         self.address_editing = false;
-        self.address = self.dir.display().to_string();
+        if self.has_folder {
+            self.address = self.dir.display().to_string();
+        } else {
+            self.address.clear();
+        }
         let lang = self.lang;
-        let picked = rfd::FileDialog::new()
+        let mut dialog = rfd::FileDialog::new()
             .set_title(tr(lang, "Open folder", "打开文件夹"))
-            .set_directory(&self.dir)
-            .set_parent(frame)
-            .pick_folder();
-        if let Some(dir) = picked {
+            .set_parent(frame);
+        let start = self.base_dir();
+        if start.is_dir() {
+            dialog = dialog.set_directory(start);
+        }
+        if let Some(dir) = dialog.pick_folder() {
             self.go_to(dir);
             let folder = self.dir.display().to_string();
             self.runner.lines.push(trf!(
@@ -1584,6 +1616,9 @@ impl App {
     }
 
     pub(super) fn explore(&mut self) {
+        if !self.has_folder {
+            return;
+        }
         let dir = self.dir.display().to_string();
         let lang = self.lang;
         match std::process::Command::new("explorer.exe").arg(&dir).spawn() {
@@ -1624,6 +1659,9 @@ impl App {
 
     /// Open the entry's folder in Explorer with the entry itself selected.
     pub(super) fn reveal_in_explorer(&mut self, name: &str) {
+        if !self.has_folder {
+            return;
+        }
         let path = self.dir.join(name);
         let lang = self.lang;
         match std::process::Command::new("explorer.exe")

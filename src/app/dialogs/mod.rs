@@ -94,7 +94,7 @@ impl App {
         let busy = self.runner.running;
         let lang = self.lang;
         let has_cvs = self.has_cvs;
-        let base = self.dir.clone();
+        let base = self.base_dir();
         let action = {
             let Some(d) = &mut self.dialog else {
                 return;
@@ -222,7 +222,7 @@ impl App {
                     let dir = state.dir().to_path_buf();
                     let root = state.root().to_string();
                     let file = state.file().to_string();
-                    let row = (self.dir.as_path() == state.dir())
+                    let row = (self.has_folder && self.dir.as_path() == state.dir())
                         .then(|| self.rows.iter().find(|row| row.name == file))
                         .flatten();
                     let working = row

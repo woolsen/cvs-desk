@@ -1,5 +1,6 @@
-//! A small sample working folder, written once into the temp folder, so the window has
-//! something honest to show on a machine with no CVS project yet. The states are not
+//! A small sample working folder for development builds, screenshots and tests, written
+//! into the temp folder so a check has something honest to show without a CVS project.
+//! Release builds neither compile this module nor create the folder. The states are not
 //! faked: the files are written first and `CVS/Entries` is then given each file's real
 //! modification time, except for the one file that is deliberately older so it shows as
 //! modified.

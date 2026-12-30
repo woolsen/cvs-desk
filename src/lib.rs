@@ -14,7 +14,7 @@
 //! | [`layout`] | whether this copy is portable or installed, and where its settings live |
 //! | [`remote`] | the repository names one folder read holds |
 //! | [`server_cache`] | those names, kept for a week and reused when a folder opens again |
-//! | [`demo`] | a sample working folder, so the program can be tried with no server |
+//! | `demo` | a sample working folder for development screenshots and tests (debug builds only) |
 //! | [`util`] | small shared helpers |
 //! | [`client`] | the `cvs` command-line client this project also builds |
 //!
@@ -28,6 +28,7 @@ pub mod client;
 
 pub use client as cvs_client;
 pub use core::cvs;
+#[cfg(any(test, debug_assertions))]
 pub use core::demo;
 pub use core::diag;
 pub use core::diff;

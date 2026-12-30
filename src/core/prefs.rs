@@ -311,6 +311,14 @@ impl Prefs {
         })
     }
 
+    /// Drop the remembered folder, so a deleted folder or the old generated sample is
+    /// never reopened. Only this key is removed; every other setting stays as it was.
+    pub fn forget_last_dir() -> std::io::Result<()> {
+        update_settings(|table| {
+            table.remove("P_LastWorkingDir");
+        })
+    }
+
     /// Remember a root the user just used. The newest stays first, without duplicates,
     /// and `cvsroot` keeps naming the last one for older settings readers. A password
     /// written into the userinfo is dropped first: settings must never carry one.

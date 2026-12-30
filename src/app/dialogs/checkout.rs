@@ -667,7 +667,7 @@ pub(crate) fn apply(app: &mut App, d: Dialog) -> Option<Dialog> {
     };
     let mut state = *state;
     let lang = app.lang;
-    let base = state.base.clone().unwrap_or_else(|| app.dir.clone());
+    let base = state.base.clone().unwrap_or_else(|| app.base_dir());
     let base_has_cvs = state.base_has_cvs.unwrap_or(app.has_cvs);
     let base_root = state
         .base_root

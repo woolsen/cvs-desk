@@ -2,11 +2,12 @@
 //! worker threads that feed both.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::Instant;
 
 use cvsdesk::cvs::{CommandRequest, Msg, Runner};
+#[cfg(debug_assertions)]
 use cvsdesk::demo;
 use cvsdesk::entries::{self, Row, State};
 use cvsdesk::prefs::Prefs;
@@ -159,6 +160,9 @@ pub(super) struct GetThen {
 
 pub(crate) struct App {
     dir: PathBuf,
+    /// True while a folder is on screen. A first start with no folder has `false`:
+    /// `dir` is empty and every folder command is unavailable until one is opened.
+    has_folder: bool,
     /// What the address bar shows. Kept in step with `dir`, and editable by the user.
     address: String,
     /// Why the typed path could not be opened; shown under the address field until the
@@ -428,25 +432,41 @@ impl App {
             server_cache::Cache::load(&server_cache::cache_file(), server_cache::now())
         };
         let (remote_done_tx, remote_done_rx) = channel();
-        // A photograph must not show whatever this machine opened last, and its path must
-        // not name the account that ran it. The documented screenshot command points TEMP
-        // at a fictional folder; the sample working copy is written there instead.
+        // A photograph or a development dialog must not show whatever this machine opened
+        // last, and its path must not name the account that ran it. The documented
+        // screenshot command points TEMP at a fictional folder; the sample working copy is
+        // written there instead. A release build has none of these switches and never
+        // creates the sample folder.
         #[cfg(debug_assertions)]
-        let screenshot_start = dev.shot.is_some();
-        #[cfg(not(debug_assertions))]
-        let screenshot_start = false;
-        // A folder named on the command line wins; without one, reopen the folder the
-        // window showed when it last closed; without that, the sample folder as before.
-        let (dir, source) = match start {
-            Some(dir) => (dir, "argument"),
-            None if screenshot_start => (demo::ensure(), "demo"),
-            None => match prefs.last_folder() {
-                Some(dir) => (dir, "last"),
-                None => (demo::ensure(), "demo"),
-            },
+        let sample_start = if dev.shot.is_some()
+            || dev.history
+            || dev.diff
+            || dev.checkout
+            || dev.credentials
+            || dev.tags
+        {
+            Some(demo::ensure())
+        } else {
+            None
         };
+        #[cfg(not(debug_assertions))]
+        let sample_start: Option<PathBuf> = None;
+        let had_last = !prefs.last_dir.trim().is_empty();
+        let legacy_sample = legacy_sample_dir();
+        let (dir, source) = start_folder(start, sample_start, &legacy_sample, &mut prefs);
+        if source == "none" && had_last {
+            // The saved folder was gone or was the old generated sample: clear the key so
+            // the stale path is never reopened or written back.
+            let _ = Prefs::forget_last_dir();
+        }
         log::info!(target: "cvsdesk::startup", "start folder source={}", source);
-        prefs.last_dir = dir.display().to_string();
+        let has_folder = dir.is_some();
+        let dir = dir.unwrap_or_default();
+        if has_folder {
+            prefs.last_dir = dir.display().to_string();
+        } else {
+            prefs.last_dir.clear();
+        }
         let filters = Filters::from_view(&prefs.view);
         let sort = SortKey::from_token(&prefs.view.sort);
         let sort_asc = prefs.view.sort_ascending;
@@ -461,12 +481,21 @@ impl App {
             .unwrap_or_else(Language::system_ui);
 
         let mut app = Self {
-            address: dir.display().to_string(),
+            address: if has_folder {
+                dir.display().to_string()
+            } else {
+                String::new()
+            },
             address_error: None,
             address_editing: false,
             focus_address: false,
-            history: nav::History::new(dir.clone()),
+            history: if has_folder {
+                nav::History::new(dir.clone())
+            } else {
+                nav::History::empty()
+            },
             dir: dir.clone(),
+            has_folder,
             rows: Vec::new(),
             notes: Vec::new(),
             has_cvs: false,
@@ -547,18 +576,22 @@ impl App {
                 image: Default::default(),
             }),
         };
-        app.reload();
+        if app.has_folder {
+            app.reload();
+        }
         let lang = app.lang;
         app.runner
             .lines
             .push(i18n::tr(lang, "CVS Desk ready.", "CVS Desk 已就绪。").to_string());
-        let folder = app.dir.display().to_string();
-        app.runner.lines.push(trf!(
-            lang,
-            "Folder: {folder}",
-            "文件夹：{folder}",
-            folder = folder
-        ));
+        if app.has_folder {
+            let folder = app.dir.display().to_string();
+            app.runner.lines.push(trf!(
+                lang,
+                "Folder: {folder}",
+                "文件夹：{folder}",
+                folder = folder
+            ));
+        }
         #[cfg(debug_assertions)]
         if dev.history {
             let log: Vec<String> = demo::SAMPLE_LOG.lines().map(|l| l.to_string()).collect();
@@ -691,6 +724,9 @@ impl App {
     /// Read another folder from scratch. Only a folder change and an explicit Reload use
     /// this: the old rows go first so they can never be shown under the new address.
     fn reload(&mut self) {
+        if !self.has_folder {
+            return;
+        }
         self.leave_remote();
         self.rows.clear();
         self.notes.clear();
@@ -714,12 +750,18 @@ impl App {
     /// list, so a command never looks like a folder change: no blank list, no jump to the
     /// top, no lost selection.
     fn refresh(&mut self) {
+        if !self.has_folder {
+            return;
+        }
         self.read_folder(true);
     }
 
     /// Start reading the working folder on a worker thread. The window stays responsive;
     /// `poll_load` puts the result on screen when it arrives.
     fn read_folder(&mut self, in_place: bool) {
+        if !self.has_folder {
+            return;
+        }
         let dir = self.dir.clone();
         self.refresh_in_place = in_place;
         self.load_started = Some(Instant::now());
@@ -902,7 +944,9 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         if !self.taking_shot() {
             self.sync_view_prefs();
-            let _ = Prefs::remember_last_dir(&self.dir);
+            if self.has_folder {
+                let _ = Prefs::remember_last_dir(&self.dir);
+            }
             let _ = self.prefs.remember_view();
             let _ = self.prefs.remember_roots();
             self.save_server_cache_now();
@@ -910,7 +954,80 @@ impl eframe::App for App {
     }
 }
 
+/// The folder the old releases generated on first start. A saved path naming it is not a
+/// user's working copy: it is removed and treated as "no folder open".
+fn legacy_sample_dir() -> PathBuf {
+    std::env::temp_dir().join("cvsdesk-sample")
+}
+
+/// Pick the folder for a start, or `None` for the empty start page. An argument wins over
+/// a development sample, which wins over the remembered folder. A remembered path that is
+/// the old generated sample is removed instead of reopened.
+fn start_folder(
+    argument: Option<PathBuf>,
+    sample: Option<PathBuf>,
+    legacy_sample: &Path,
+    prefs: &mut Prefs,
+) -> (Option<PathBuf>, &'static str) {
+    if let Some(dir) = argument {
+        return (Some(dir), "argument");
+    }
+    if let Some(dir) = sample {
+        return (Some(dir), "demo");
+    }
+    match prefs.last_folder() {
+        Some(dir) if same_folder(&dir, legacy_sample) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            prefs.last_dir.clear();
+            (None, "none")
+        }
+        Some(dir) => (Some(dir), "last"),
+        None => {
+            prefs.last_dir.clear();
+            (None, "none")
+        }
+    }
+}
+
+fn same_folder(left: &Path, right: &Path) -> bool {
+    fn normalized(path: &Path) -> String {
+        path.display()
+            .to_string()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+    normalized(left) == normalized(right)
+}
+
+/// The folder dialogs and checkout start from when the window has no folder of its own.
+fn default_base_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(home) = home {
+        let documents = home.join("Documents");
+        if documents.is_dir() {
+            return documents;
+        }
+        if home.is_dir() {
+            return home;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
 impl App {
+    /// The folder this window acts on, or the user's documents folder for a dialog that
+    /// may start before any working copy is open.
+    pub(super) fn base_dir(&self) -> PathBuf {
+        if self.has_folder {
+            self.dir.clone()
+        } else {
+            default_base_dir()
+        }
+    }
+
     /// True while a development check is photographing the window.
     #[cfg(debug_assertions)]
     fn taking_shot(&self) -> bool {

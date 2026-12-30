@@ -14,7 +14,9 @@ impl App {
         let lang = self.lang;
         // A folder without a `CVS/Root` has nothing for these commands to act on. They
         // stay visible but greyed, so the reason is on screen instead of in an error.
-        let in_project = !self.root.is_empty();
+        let has_folder = self.has_folder;
+        let in_project = has_folder && !self.root.is_empty();
+        let open_folder_first = tr(lang, "Open a folder first", "请先打开文件夹");
         let history_ready = self.selected.len() == 1
             && self
                 .selected
@@ -42,23 +44,20 @@ impl App {
                         )
                         .on_disabled_hover_text(stop_hint);
                     if checkout.clicked() {
-                        let mut state = crate::app::dialogs::checkout::CheckoutDialog::new(
-                            "",
-                            self.prefs.checkout_ro,
-                            self.default_connection(),
-                        );
-                        if let Some(last) = &self.last_checkout {
-                            last.restore(&mut state);
-                        }
-                        self.open_dialog(Dialog::Checkout(Box::new(state)));
+                        self.open_checkout_dialog();
                         ui.close();
                     }
+                    let import_hint = if has_folder {
+                        stop_hint
+                    } else {
+                        open_folder_first
+                    };
                     let import = ui
                         .add_enabled(
-                            !self.runner.running,
+                            !self.runner.running && has_folder,
                             egui::Button::new(tr(lang, "Import…", "导入…")),
                         )
-                        .on_disabled_hover_text(stop_hint);
+                        .on_disabled_hover_text(import_hint);
                     if import.clicked() {
                         self.open_dialog(Dialog::Import {
                             vendor: String::new(),
@@ -71,10 +70,10 @@ impl App {
                     }
                     let init = ui
                         .add_enabled(
-                            !self.runner.running,
+                            !self.runner.running && has_folder,
                             egui::Button::new(tr(lang, "Init", "初始化")),
                         )
-                        .on_disabled_hover_text(stop_hint);
+                        .on_disabled_hover_text(import_hint);
                     if init.clicked() {
                         let mut req = CommandRequest::new(Cmd::Init);
                         req.files.clear();
@@ -88,6 +87,13 @@ impl App {
                 });
 
                 ui.menu_button(tr(lang, "View", "视图"), |ui| {
+                    if !has_folder {
+                        ui.label(
+                            egui::RichText::new(open_folder_first).small().weak(),
+                        );
+                        ui.separator();
+                    }
+                    ui.add_enabled_ui(has_folder, |ui| {
                     if ui
                         .add_enabled(
                             self.history.can_back(),
@@ -234,11 +240,12 @@ impl App {
                             }
                         }
                     });
+                    });
                 });
 
                 ui.menu_button(tr(lang, "Modify", "修改"), |ui| {
                     if !in_project {
-                        project_hint(ui, lang);
+                        project_hint(ui, lang, has_folder);
                     }
                     ui.add_enabled_ui(in_project, |ui| {
                         if ui.button(tr(lang, "Update", "更新")).clicked() {
@@ -317,7 +324,7 @@ impl App {
 
                 ui.menu_button(tr(lang, "Query", "查询"), |ui| {
                     if !in_project {
-                        project_hint(ui, lang);
+                        project_hint(ui, lang, has_folder);
                     }
                     ui.add_enabled_ui(in_project, |ui| {
                         if ui.button(tr(lang, "Query Update", "查询更新")).clicked() {
@@ -422,16 +429,17 @@ impl App {
 }
 
 /// A short line at the top of a menu whose commands need a working copy.
-fn project_hint(ui: &mut egui::Ui, lang: Language) {
-    ui.label(
-        egui::RichText::new(tr(
+fn project_hint(ui: &mut egui::Ui, lang: Language, has_folder: bool) {
+    let text = if has_folder {
+        tr(
             lang,
             "This folder is not a CVS working copy.",
             "此文件夹不是 CVS 工作副本。",
-        ))
-        .small()
-        .weak(),
-    );
+        )
+    } else {
+        tr(lang, "Open a folder first.", "请先打开文件夹。")
+    };
+    ui.label(egui::RichText::new(text).small().weak());
     ui.separator();
 }
 

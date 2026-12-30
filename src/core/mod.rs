@@ -2,6 +2,7 @@
 //! its own and against real working copies (see `tests/`).
 
 pub mod cvs;
+#[cfg(any(test, debug_assertions))]
 pub mod demo;
 pub mod diag;
 pub mod diff;

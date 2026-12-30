@@ -53,6 +53,7 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         focus_address: false,
         history: super::nav::History::new(dir.clone()),
         dir,
+        has_folder: true,
         rows,
         notes: Vec::new(),
         has_cvs: true,
@@ -128,6 +129,138 @@ pub(super) fn app_with_rows(rows: Vec<Row>) -> App {
         #[cfg(debug_assertions)]
         shot: None,
     }
+}
+
+pub(super) fn app_without_folder() -> App {
+    let mut app = app_with_rows(Vec::new());
+    app.dir = PathBuf::new();
+    app.has_folder = false;
+    app.address.clear();
+    app.history = super::nav::History::empty();
+    app.has_cvs = false;
+    app.root.clear();
+    app.repository.clear();
+    app
+}
+
+fn scratch_folder(name: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!(
+        "cvsdesk-start-{name}-{}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_first_start_without_a_folder_opens_the_start_page() {
+    let mut prefs = Prefs::default();
+    let legacy = scratch_folder("legacy-empty");
+    fs::remove_dir_all(&legacy).unwrap();
+
+    let (dir, source) = super::start_folder(None, None, &legacy, &mut prefs);
+
+    assert_eq!(dir, None);
+    assert_eq!(source, "none");
+    assert!(prefs.last_dir.is_empty());
+}
+
+#[test]
+fn a_remembered_working_folder_is_reopened() {
+    let mut prefs = Prefs::default();
+    let folder = scratch_folder("remembered");
+    prefs.last_dir = folder.display().to_string();
+    let legacy = scratch_folder("legacy-unused");
+    fs::remove_dir_all(&legacy).unwrap();
+
+    let (dir, source) = super::start_folder(None, None, &legacy, &mut prefs);
+
+    assert_eq!(dir, Some(folder.clone()));
+    assert_eq!(source, "last");
+    assert_eq!(prefs.last_dir, folder.display().to_string());
+    fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn a_remembered_generated_sample_is_removed_and_not_reopened() {
+    let mut prefs = Prefs::default();
+    let sample = scratch_folder("sample");
+    fs::write(sample.join("README"), "sample").unwrap();
+    prefs.last_dir = sample.display().to_string();
+
+    let (dir, source) = super::start_folder(None, None, &sample, &mut prefs);
+
+    assert_eq!(dir, None);
+    assert_eq!(source, "none");
+    assert!(!sample.exists(), "the old generated sample leaves the disk");
+    assert!(prefs.last_dir.is_empty());
+}
+
+#[test]
+fn a_remembered_deleted_folder_opens_the_start_page() {
+    let mut prefs = Prefs::default();
+    let gone = std::env::temp_dir().join(format!(
+        "cvsdesk-start-gone-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    prefs.last_dir = gone.display().to_string();
+    let legacy = scratch_folder("legacy-gone");
+    fs::remove_dir_all(&legacy).unwrap();
+
+    let (dir, source) = super::start_folder(None, None, &legacy, &mut prefs);
+
+    assert_eq!(dir, None);
+    assert_eq!(source, "none");
+    assert!(prefs.last_dir.is_empty());
+}
+
+#[test]
+fn an_argument_and_a_development_sample_win_over_the_remembered_folder() {
+    let mut prefs = Prefs::default();
+    let last = scratch_folder("last");
+    let argument = scratch_folder("argument");
+    let sample = scratch_folder("sample");
+    prefs.last_dir = last.display().to_string();
+    let legacy = scratch_folder("legacy-wins");
+    fs::remove_dir_all(&legacy).unwrap();
+
+    let (dir, source) = super::start_folder(
+        Some(argument.clone()),
+        Some(sample.clone()),
+        &legacy,
+        &mut prefs,
+    );
+    assert_eq!(dir, Some(argument.clone()));
+    assert_eq!(source, "argument");
+
+    let (dir, source) = super::start_folder(None, Some(sample.clone()), &legacy, &mut prefs);
+    assert_eq!(dir, Some(sample.clone()));
+    assert_eq!(source, "demo");
+
+    fs::remove_dir_all(&last).ok();
+    fs::remove_dir_all(&argument).ok();
+    fs::remove_dir_all(&sample).ok();
+}
+
+#[test]
+fn checkout_from_the_start_page_uses_a_real_base_folder() {
+    let mut app = app_without_folder();
+
+    app.open_checkout_dialog();
+
+    let Some(Dialog::Checkout(state)) = app.dialog.as_ref() else {
+        panic!("the start page's Checkout button opens the Checkout window");
+    };
+    assert_eq!(state.base, Some(app.base_dir()));
+    assert_eq!(state.base_has_cvs, Some(false));
 }
 
 #[test]
@@ -1748,7 +1881,9 @@ fn update_all_does_not_fetch_server_rows_in_a_partial_checkout() {
 
     assert!(app.runner.lines.is_empty(), "{:?}", app.runner.lines);
     assert!(
-        app.notice_text().to_lowercase().contains("partial checkout"),
+        app.notice_text()
+            .to_lowercase()
+            .contains("partial checkout"),
         "{}",
         app.notice_text()
     );

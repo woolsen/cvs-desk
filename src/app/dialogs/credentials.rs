@@ -63,7 +63,7 @@ pub(crate) fn open_current(app: &mut App) {
     if root.trim().is_empty() {
         return;
     }
-    let state = CredentialsState::new(root, app.dir.clone(), None);
+    let state = CredentialsState::new(root, app.base_dir(), None);
     app.open_dialog(Dialog::Credentials(Box::new(state)));
 }
 

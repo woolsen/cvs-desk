@@ -28,6 +28,14 @@ impl History {
         }
     }
 
+    /// No folder has been open yet.
+    pub(super) fn empty() -> Self {
+        Self {
+            dirs: Vec::new(),
+            at: 0,
+        }
+    }
+
     pub(super) fn push(&mut self, dir: PathBuf) {
         if self.dirs.get(self.at) == Some(&dir) {
             return;
@@ -71,7 +79,7 @@ impl App {
     /// Go to `dir` and remember it. The folder must already be known to exist; the
     /// callers check, so a typo in the address bar never lands in the history.
     pub(super) fn go_to(&mut self, dir: PathBuf) {
-        if dir == self.dir {
+        if self.has_folder && dir == self.dir {
             self.reload();
             return;
         }
@@ -217,6 +225,7 @@ impl App {
             self.tag_waiting = None;
         }
         self.dir = dir;
+        self.has_folder = true;
         // Kept in memory so Save in Preferences carries the folder on screen; the
         // last-folder line is written to the settings file when the window closes.
         self.prefs.last_dir = self.dir.display().to_string();

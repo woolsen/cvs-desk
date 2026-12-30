@@ -388,6 +388,9 @@ impl SortKey {
 impl App {
     /// Open the search box at the right of the nav bar and hand it the keyboard.
     pub(super) fn open_search(&mut self) {
+        if !self.has_folder {
+            return;
+        }
         self.search_open = true;
         self.focus_search = true;
     }
@@ -559,6 +562,9 @@ impl App {
     /// The full paths of the selected rows visible in the current view, in the same
     /// order as [`Self::selected_visible_names`].
     pub(super) fn selected_visible_paths(&self) -> Vec<String> {
+        if !self.has_folder {
+            return Vec::new();
+        }
         self.selected_visible_names()
             .iter()
             .map(|name| self.dir.join(name).display().to_string())

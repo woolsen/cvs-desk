@@ -57,7 +57,8 @@ to change before 1.0.
 - Reads GBK and UTF-8 control files, so Chinese file names work.
 - English and Simplified Chinese interface; the first start follows the Windows display
   language and a language chosen in Preferences is remembered and applied immediately.
-- Works without a server by opening a generated sample working copy.
+- Starts on an empty start page when no folder is chosen, with an open-folder action and a
+  checkout action.
 - **Help > Check for Updates** reads the latest release from GitHub, checks the download's
   SHA-256, and installs it: an installed copy runs the release's setup, and a portable copy
   replaces its two programs in place.
@@ -148,8 +149,9 @@ This produces `cvsdesk.exe` and `cvs.exe` in `target\release`.
 cargo run --release
 ```
 
-With no folder argument and no previous folder, the program opens a generated sample working
-copy. Pass a folder to open it directly:
+With no folder argument and no previous folder, the program opens an empty start page where a
+folder can be opened or a module checked out. Development builds still use a generated sample
+working copy for `--screenshot` and the `--show-…` switches. Pass a folder to open it directly:
 
 ```text
 cargo run --release -- C:\work\my-project

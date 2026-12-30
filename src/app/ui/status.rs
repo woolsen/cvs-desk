@@ -35,6 +35,10 @@ impl App {
         let mut stop_remote = false;
         let mut open_credentials = false;
         egui::Panel::bottom("status").show(ui, |ui| {
+            if !self.has_folder {
+                ui.label(egui::RichText::new(tr(lang, "No folder open", "尚未打开文件夹")).weak());
+                return;
+            }
             ui.horizontal(|ui| {
                 if self.loading.is_some() {
                     ui.label(
@@ -174,6 +178,45 @@ impl App {
 mod tests {
     use super::root_hover;
     use crate::app::i18n::Language;
+    use crate::app::tests::app_without_folder;
+    use crate::app::ui::{fonts, test_run};
+
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn the_status_bar_says_no_folder_is_open() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let mut app = app_without_folder();
+        let _ = test_run(&ctx, Default::default(), |_| {});
+        let output = test_run(&ctx, Default::default(), |ui| app.ui_status_bar(ui));
+        let shown = texts(&output);
+        assert!(
+            shown.iter().any(|text| text == "No folder open"),
+            "{shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|text| text == "Not a CVS working copy"),
+            "an empty start is not a non-CVS folder: {shown:?}"
+        );
+    }
 
     #[test]
     fn the_root_tooltip_names_the_repository_when_there_is_one() {

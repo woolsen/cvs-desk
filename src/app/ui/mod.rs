@@ -11,6 +11,7 @@ pub(super) mod files;
 mod menu;
 mod output;
 mod status;
+mod welcome;
 
 pub(super) mod fonts;
 mod icons;
@@ -25,7 +26,11 @@ impl App {
         self.ui_operation_notice(ui);
         self.ui_output(ui);
         egui::CentralPanel::default().show(ui, |ui| {
-            self.ui_file_list(ui);
+            if self.has_folder {
+                self.ui_file_list(ui);
+            } else {
+                self.ui_welcome(ui, frame);
+            }
         });
         self.ui_dialogs(ui.ctx());
     }

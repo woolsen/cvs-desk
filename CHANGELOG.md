@@ -8,6 +8,9 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ### Changed
 
+- A first start with no saved folder now opens an empty start page instead of the generated
+  sample working copy. The sample is kept for development screenshots and tests; a remembered
+  sample path from an older version is removed and treated as no folder open.
 - **Update All (Including New Folders)** now fetches selected server-only items too: a server
   folder gets an empty working-folder skeleton and is updated with its contents, and a server
   file gets a placeholder record before its update.
