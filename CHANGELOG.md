@@ -14,6 +14,8 @@ All notable changes to CVS Desk are recorded here. The format follows
   from the working copy root when a folder is read or walked. Creating an empty server folder
   now derives its path from the corrected folder, so two sibling folders can no longer create
   same-named folders that both point at the same repository path.
+- A GBK `CVS/Repository` whose bytes also form valid UTF-8 is decoded with the folder's
+  `Entries` encoding, so Chinese folder paths are read and repaired correctly.
 
 ## [0.2.1] - 2026-12-30
 

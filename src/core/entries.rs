@@ -439,6 +439,7 @@ pub fn load(dir: &Path) -> Loaded {
             });
         }
     }
+    let entries_gbk = entries_read.as_ref().is_some_and(|(_, d)| !d.was_utf8);
     let (mut entries, dupes, read_ok) = match entries_read {
         Some((text, _)) => {
             let (e, d) = parse_entries(&text);
@@ -468,8 +469,20 @@ pub fn load(dir: &Path) -> Loaded {
     let root = read_text(&cvs_dir.join("Root"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let repository = read_text(&cvs_dir.join("Repository"))
-        .map(|s| s.trim().to_string())
+    // A GBK folder keeps its Repository in GBK even when the bytes happen to be valid
+    // UTF-8; decoding those bytes as UTF-8 would show a mangled repository path.
+    let repository = fs::read(cvs_dir.join("Repository"))
+        .ok()
+        .map(|bytes| {
+            if entries_gbk {
+                crate::text::decode_gbk(&bytes)
+            } else {
+                crate::text::decode(&bytes)
+            }
+            .text
+            .trim()
+            .to_string()
+        })
         .unwrap_or_default();
 
     let mut rows: Vec<Row> = Vec::new();
@@ -1339,6 +1352,24 @@ mod tests {
 
         set_hidden(&secret, false);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_gbk_repository_path_that_looks_like_utf8_is_decoded_with_entries() {
+        let dir = temp_dir("gbk-repository");
+        std::fs::create_dir_all(dir.join("CVS")).unwrap();
+        let (entries, _, _) = encoding_rs::GBK.encode("/测试.txt/1.1///\r\n");
+        std::fs::write(dir.join("CVS").join("Entries"), entries).unwrap();
+        let (repository, _, _) = encoding_rs::GBK.encode("sampleproj/develop/取值唯一\r\n");
+        assert!(
+            std::str::from_utf8(&repository).is_ok(),
+            "the test path bytes must look like UTF-8"
+        );
+        std::fs::write(dir.join("CVS").join("Repository"), repository).unwrap();
+
+        let loaded = load(&dir);
+        assert_eq!(loaded.repository, "sampleproj/develop/取值唯一");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

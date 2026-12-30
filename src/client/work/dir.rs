@@ -68,7 +68,7 @@ impl WorkingDir {
     pub fn ensure_repository(&self) -> Result<()> {
         let path = self.cvs_dir().join("Repository");
         if let Ok(bytes) = std::fs::read(&path) {
-            let text = codec::detect(&bytes).decode(&bytes);
+            let text = folder_codec(&self.local, &bytes).decode(&bytes);
             if text.lines().next().map(str::trim) == Some(self.repository.as_str()) {
                 return Ok(());
             }
@@ -187,10 +187,20 @@ pub fn is_static(folder: &Path) -> bool {
     folder.join("CVS").join("Entries.Static").exists()
 }
 
+/// The codec a folder's control files are in. A folder whose `Entries` is GBK keeps its
+/// `Repository` in GBK too, even when a short Chinese path happens to be valid UTF-8 on
+/// its own (some GBK byte pairs also form legal UTF-8 sequences).
+fn folder_codec(dir: &Path, bytes: &[u8]) -> codec::Codec {
+    match std::fs::read(dir.join("CVS").join("Entries")) {
+        Ok(entries) => codec::detect(&entries),
+        Err(_) => codec::detect(bytes),
+    }
+}
+
 /// Read a folder's `CVS/Repository`, if it has one.
 pub fn read_repository(dir: &Path) -> Option<String> {
     let bytes = std::fs::read(dir.join("CVS").join("Repository")).ok()?;
-    let text = codec::detect(&bytes).decode(&bytes);
+    let text = folder_codec(dir, &bytes).decode(&bytes);
     let line = text.lines().next()?.trim();
     if line.is_empty() {
         None
@@ -273,29 +283,37 @@ pub struct RepositoryRepair {
 pub fn repair_repository(dir: &Path) -> Option<RepositoryRepair> {
     let path = dir.join("CVS").join("Repository");
     let bytes = std::fs::read(&path).ok()?;
-    let current = codec::detect(&bytes)
-        .decode(&bytes)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
     let expected = canonical_repository(dir)?;
-    if current == expected || !is_truncated_repository(&current, &expected) {
-        return None;
+    let preferred = folder_codec(dir, &bytes);
+    let detected = codec::detect(&bytes);
+    let mut encodings = vec![preferred];
+    if detected != preferred {
+        encodings.push(detected);
     }
-    let encoding = match codec::detect(&bytes) {
-        codec::Codec::Gbk => codec::Codec::Gbk,
-        codec::Codec::Utf8 => codec::for_dir(dir),
-    };
-    let mut out = encoding.encode(&expected).ok()?;
-    out.extend_from_slice(codec::newline().as_bytes());
-    std::fs::write(&path, out).ok()?;
-    Some(RepositoryRepair {
-        path,
-        from: current,
-        to: expected,
-    })
+    for encoding in encodings {
+        let current = encoding
+            .decode(&bytes)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if current == expected {
+            return None;
+        }
+        if !is_truncated_repository(&current, &expected) {
+            continue;
+        }
+        let mut out = encoding.encode(&expected).ok()?;
+        out.extend_from_slice(codec::newline().as_bytes());
+        std::fs::write(&path, out).ok()?;
+        return Some(RepositoryRepair {
+            path,
+            from: current,
+            to: expected,
+        });
+    }
+    None
 }
 
 /// Walk a working folder, parents before children, in `Entries` order.
@@ -574,6 +592,51 @@ mod tests {
             repair_repository(&sql).is_none(),
             "a corrected folder needs no second write"
         );
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_gbk_repository_path_that_happens_to_be_valid_utf8_is_read_and_repaired() {
+        let gbk = |text: &str| {
+            let (bytes, _, _) = encoding_rs::GBK.encode(text);
+            bytes.into_owned()
+        };
+        let base = scratch("repair-gbk");
+        let root = base.join("sampleproj");
+        let target = root.join("develop").join("取值唯一").join("脚本");
+        for folder in [&root, &root.join("develop"), &target] {
+            std::fs::create_dir_all(folder.join("CVS")).unwrap();
+        }
+        std::fs::write(root.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        let mut repo = gbk("sampleproj/develop/取值唯一");
+        repo.extend_from_slice(b"\r\n");
+        assert!(
+            std::str::from_utf8(&repo).is_ok(),
+            "the test path bytes must look like UTF-8"
+        );
+        std::fs::write(target.join("CVS").join("Repository"), &repo).unwrap();
+        let mut entries = gbk("/测试.txt/1.1///\r\n");
+        entries.extend_from_slice(&gbk("/另一个.txt/1.1///\r\n"));
+        std::fs::write(target.join("CVS").join("Entries"), &entries).unwrap();
+
+        assert_eq!(
+            read_repository(&target).as_deref(),
+            Some("sampleproj/develop/取值唯一"),
+            "Entries is GBK, so Repository must be decoded as GBK too"
+        );
+        let repair = repair_repository(&target).expect("the shortened path must be corrected");
+        assert_eq!(repair.to, "sampleproj/develop/取值唯一/脚本");
+        assert_eq!(
+            read_repository(&target).as_deref(),
+            Some("sampleproj/develop/取值唯一/脚本")
+        );
+        let written = std::fs::read(target.join("CVS").join("Repository")).unwrap();
+        assert_eq!(written, {
+            let mut expected = gbk("sampleproj/develop/取值唯一/脚本");
+            expected.extend_from_slice(b"\r\n");
+            expected
+        });
 
         std::fs::remove_dir_all(&base).ok();
     }
