@@ -6,6 +6,8 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
 ### Fixed
 
 - A working copy whose `CVS/Repository` paths were shortened by an older release is corrected
