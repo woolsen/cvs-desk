@@ -774,6 +774,21 @@ impl App {
         self.load_rx = Some(rx);
         self.loading = Some(dir.clone());
         std::thread::spawn(move || {
+            if let Some(repair) = cvsdesk::cvs_client::work::dir::repair_repository(&dir) {
+                log::info!(
+                    target: "cvsdesk::folder",
+                    "phase=repository-repair path={} from={} to={}",
+                    cvsdesk::diag::file_name(
+                        repair
+                            .path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("Repository")
+                    ),
+                    repair.from,
+                    repair.to
+                );
+            }
             let loaded = entries::load(&dir);
             let _ = tx.send((dir, loaded));
         });

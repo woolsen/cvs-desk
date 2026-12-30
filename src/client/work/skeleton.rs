@@ -25,6 +25,10 @@ pub fn ensure_child(parent: &Path, name: &str) -> Result<bool> {
     }
 
     let parent_cvs = parent.join("CVS");
+    // A working copy made by an older client can carry a shortened Repository path; fix
+    // it before deriving the child, or two folders can end up naming the same repository
+    // folder and show each other's contents.
+    let _ = super::dir::repair_repository(parent);
     let repository = super::dir::read_repository(parent)
         .ok_or_else(|| Error::new("CVS/Repository is missing or empty"))?;
     let root = std::fs::read(parent_cvs.join("Root"))
@@ -286,6 +290,51 @@ mod tests {
 
         std::fs::remove_dir_all(&source).ok();
         std::fs::remove_dir_all(&target).ok();
+    }
+
+    #[test]
+    fn sibling_folders_with_shortened_repositories_get_distinct_children() {
+        let base = scratch("siblings");
+        let root = base.join("sampleproj");
+        let script = root.join("develop").join("script");
+        let bssp = script.join("bssp");
+        let sql = script.join("sql");
+        std::fs::create_dir_all(root.join("CVS")).unwrap();
+        std::fs::write(root.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        for folder in [&bssp, &sql] {
+            std::fs::create_dir_all(folder.join("CVS")).unwrap();
+            std::fs::write(folder.join("CVS").join("Root"), ":pserver:ann@host:/repo\n").unwrap();
+            std::fs::write(
+                folder.join("CVS").join("Repository"),
+                "sampleproj/develop\n",
+            )
+            .unwrap();
+        }
+
+        assert!(ensure_child(&bssp, "library").unwrap());
+        assert!(ensure_child(&sql, "library").unwrap());
+
+        let repository = |folder: &Path| {
+            std::fs::read_to_string(folder.join("CVS").join("Repository"))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(
+            repository(&bssp.join("library")),
+            "sampleproj/develop/script/bssp/library"
+        );
+        assert_eq!(
+            repository(&sql.join("library")),
+            "sampleproj/develop/script/sql/library"
+        );
+        assert_ne!(
+            repository(&bssp.join("library")),
+            repository(&sql.join("library")),
+            "two sibling folders must not name the same repository folder"
+        );
+
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

@@ -6,6 +6,13 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A working copy whose `CVS/Repository` paths were shortened by an older release is corrected
+  from the working copy root when a folder is read or walked. Creating an empty server folder
+  now derives its path from the corrected folder, so two sibling folders can no longer create
+  same-named folders that both point at the same repository path.
+
 ## [0.2.1] - 2026-12-30
 
 ### Added

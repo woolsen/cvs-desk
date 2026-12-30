@@ -199,6 +199,105 @@ pub fn read_repository(dir: &Path) -> Option<String> {
     }
 }
 
+/// The repository path a working-copy folder must have, derived from the
+/// working copy root and the folder's place below it. A checkout root keeps its own
+/// `CVS/Repository` (it may have been checked out under another name); every child
+/// folder is that path plus the child folder names.
+pub fn canonical_repository(dir: &Path) -> Option<String> {
+    let mut root: Option<(PathBuf, String)> = None;
+    let mut current = Some(dir);
+    while let Some(folder) = current {
+        if folder.join("CVS").is_dir() {
+            if let Some(repository) = read_repository(folder) {
+                root = Some((folder.to_path_buf(), repository));
+            }
+        }
+        current = folder.parent();
+    }
+    let (root, repository) = root?;
+    let mut repository = repository.trim_end_matches(['/', '\\']).to_string();
+    let relative = dir.strip_prefix(&root).ok()?;
+    for part in relative.components() {
+        match part {
+            std::path::Component::Normal(name) => {
+                let name = name.to_str()?;
+                if !repository.is_empty() {
+                    repository.push('/');
+                }
+                repository.push_str(name);
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(repository)
+}
+
+/// True when `current` is a shortened form of `expected`: its path parts still appear in
+/// the same order, but some middle parts are missing. The old writer wrote such values
+/// (`NP-CRM`, `NP-CRM/Develop`) into folders below multi-segment modules; a folder that
+/// really belongs somewhere else is not a subsequence and is left alone.
+fn is_truncated_repository(current: &str, expected: &str) -> bool {
+    fn parts(text: &str) -> Vec<&str> {
+        text.trim()
+            .trim_matches(['/', '\\'])
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect()
+    }
+    let current = parts(current);
+    let expected = parts(expected);
+    if current.is_empty() || current.len() >= expected.len() {
+        return false;
+    }
+    let mut at = 0;
+    for part in expected {
+        if at < current.len() && current[at] == part {
+            at += 1;
+        }
+    }
+    at == current.len()
+}
+
+/// A `CVS/Repository` that was corrected to the folder's canonical path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryRepair {
+    pub path: PathBuf,
+    pub from: String,
+    pub to: String,
+}
+
+/// Rewrite a folder's truncated `CVS/Repository` to the path its place in the working
+/// copy gives it. Returns `None` when the file is already right, absent, or a value that
+/// a real separate checkout could own, so an unrelated working copy is never touched.
+pub fn repair_repository(dir: &Path) -> Option<RepositoryRepair> {
+    let path = dir.join("CVS").join("Repository");
+    let bytes = std::fs::read(&path).ok()?;
+    let current = codec::detect(&bytes)
+        .decode(&bytes)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let expected = canonical_repository(dir)?;
+    if current == expected || !is_truncated_repository(&current, &expected) {
+        return None;
+    }
+    let encoding = match codec::detect(&bytes) {
+        codec::Codec::Gbk => codec::Codec::Gbk,
+        codec::Codec::Utf8 => codec::for_dir(dir),
+    };
+    let mut out = encoding.encode(&expected).ok()?;
+    out.extend_from_slice(codec::newline().as_bytes());
+    std::fs::write(&path, out).ok()?;
+    Some(RepositoryRepair {
+        path,
+        from: current,
+        to: expected,
+    })
+}
+
 /// Walk a working folder, parents before children, in `Entries` order.
 ///
 /// Only folders recorded as `D/…` in `Entries` are entered: that is exactly what CVS does,
@@ -209,6 +308,21 @@ pub fn walk(base: &Path, recursive: bool) -> Result<Vec<WorkingDir>> {
     while let Some((folder, update_dir)) = stack.pop() {
         if !folder.join("CVS").is_dir() {
             continue;
+        }
+        if let Some(repair) = repair_repository(&folder) {
+            log::info!(
+                target: "cvsdesk::folder",
+                "phase=repository-repair path={} from={} to={}",
+                crate::diag::file_name(
+                    repair
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("Repository")
+                ),
+                repair.from,
+                repair.to
+            );
         }
         let Some(repository) = read_repository(&folder) else {
             continue;
@@ -424,6 +538,97 @@ mod tests {
         assert_eq!(dirs[0].update_dir, "");
         assert_eq!(dirs[1].update_dir, "d");
         assert_eq!(dirs[1].repository, "mod/d");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_truncated_repository_path_is_repaired_from_the_working_copy_root() {
+        let base = scratch("repair");
+        let root = base.join("sampleproj");
+        let script = root.join("develop").join("script");
+        let sql = script.join("sql");
+        for folder in [&root, &root.join("develop"), &script, &sql] {
+            std::fs::create_dir_all(folder.join("CVS")).unwrap();
+        }
+        std::fs::write(root.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        std::fs::write(
+            root.join("develop").join("CVS").join("Repository"),
+            "sampleproj/develop\n",
+        )
+        .unwrap();
+        std::fs::write(script.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        std::fs::write(sql.join("CVS").join("Repository"), "sampleproj/develop\n").unwrap();
+
+        assert_eq!(
+            canonical_repository(&sql).as_deref(),
+            Some("sampleproj/develop/script/sql")
+        );
+        let repair = repair_repository(&sql).expect("the shortened path must be corrected");
+        assert_eq!(repair.from, "sampleproj/develop");
+        assert_eq!(repair.to, "sampleproj/develop/script/sql");
+        assert_eq!(
+            read_repository(&sql).as_deref(),
+            Some("sampleproj/develop/script/sql")
+        );
+        assert!(
+            repair_repository(&sql).is_none(),
+            "a corrected folder needs no second write"
+        );
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn an_unrelated_repository_path_is_not_rewritten() {
+        let base = scratch("repair-unrelated");
+        let root = base.join("sampleproj");
+        let other = root.join("other");
+        for folder in [&root, &other] {
+            std::fs::create_dir_all(folder.join("CVS")).unwrap();
+        }
+        std::fs::write(root.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        std::fs::write(other.join("CVS").join("Repository"), "sampleother/main\n").unwrap();
+
+        assert_eq!(repair_repository(&other), None);
+        assert_eq!(
+            read_repository(&other).as_deref(),
+            Some("sampleother/main"),
+            "a separately checked out tree is not this bug's damage"
+        );
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn walking_repairs_shortened_repository_paths_before_reading_them() {
+        let base = scratch("walk-repair");
+        let root = base.join("sampleproj");
+        let script = root.join("develop").join("script");
+        let sql = script.join("sql");
+        for folder in [&root, &root.join("develop"), &script, &sql] {
+            std::fs::create_dir_all(folder.join("CVS")).unwrap();
+        }
+        std::fs::write(root.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        std::fs::write(
+            root.join("develop").join("CVS").join("Repository"),
+            "sampleproj/develop\n",
+        )
+        .unwrap();
+        std::fs::write(script.join("CVS").join("Repository"), "sampleproj\n").unwrap();
+        std::fs::write(script.join("CVS").join("Entries"), "D/sql////\n").unwrap();
+        std::fs::write(sql.join("CVS").join("Repository"), "sampleproj/develop\n").unwrap();
+
+        let dirs = walk(&script, true).unwrap();
+        let repositories: Vec<&str> = dirs.iter().map(|dir| dir.repository.as_str()).collect();
+        assert_eq!(
+            repositories,
+            vec!["sampleproj/develop/script", "sampleproj/develop/script/sql"]
+        );
+        assert_eq!(
+            read_repository(&sql).as_deref(),
+            Some("sampleproj/develop/script/sql")
+        );
+
         std::fs::remove_dir_all(&base).ok();
     }
 
