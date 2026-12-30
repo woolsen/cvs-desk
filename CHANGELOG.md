@@ -6,7 +6,9 @@ All notable changes to CVS Desk are recorded here. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.2.1] - 2026-12-30
+
+### Added
 
 - A first start with no saved folder now opens an empty start page instead of the generated
   sample working copy. The sample is kept for development screenshots and tests; a remembered
@@ -14,6 +16,20 @@ All notable changes to CVS Desk are recorded here. The format follows
 - **Update All (Including New Folders)** now fetches selected server-only items too: a server
   folder gets an empty working-folder skeleton and is updated with its contents, and a server
   file gets a placeholder record before its update.
+- Folder reading remarks (GBK decoding, unfinished `Entries.Log` changes, unreadable or
+  duplicated entries, and a missing `CVS` folder) follow the interface language, in English or
+  Simplified Chinese.
+
+### Changed
+
+- The message shown after creating an empty folder no longer adds that files stay on the
+  server.
+
+### Fixed
+
+- Folders created by **Update All (Including New Folders)** record their own full repository
+  path in `CVS/Repository`; a new nested folder used to take its parent's path and could not
+  be updated on its own later.
 
 ## [0.2.0] - 2026-12-29
 
