@@ -62,6 +62,21 @@ impl WorkingDir {
         Ok(())
     }
 
+    /// Rewrite `CVS/Repository` when it does not name this folder's repository path. A
+    /// folder created by an older client can carry its parent's path; the path the server
+    /// just named is authoritative.
+    pub fn ensure_repository(&self) -> Result<()> {
+        let path = self.cvs_dir().join("Repository");
+        if let Ok(bytes) = std::fs::read(&path) {
+            let text = codec::detect(&bytes).decode(&bytes);
+            if text.lines().next().map(str::trim) == Some(self.repository.as_str()) {
+                return Ok(());
+            }
+        }
+        std::fs::write(&path, encode_line(&self.repository, self.codec)?)?;
+        Ok(())
+    }
+
     /// The folder's entries, creating an empty index when the folder is new.
     pub fn ensure_entries(&self) -> Result<Entries> {
         let path = self.cvs_dir().join("Entries");

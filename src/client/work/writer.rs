@@ -93,9 +93,25 @@ impl WorkWriter {
         path
     }
 
-    /// Make sure a server-named folder and all its parents exist, and record each child in
-    /// its parent's `Entries` as a `D/…` line.
+    /// Ensure the folder and its parents exist for a repository line that names a file in
+    /// the folder (`Updated`, `Checked-in`, …).
     pub fn ensure_dir(&mut self, update_dir: &str, repository: &str) -> Result<()> {
+        self.ensure_dir_with(update_dir, repository, true)
+    }
+
+    /// Ensure the folder and its parents exist for a repository line that names the folder
+    /// itself (`Set-static-directory`, `Clear-static-directory`, `Set-sticky`,
+    /// `Clear-sticky`). Those lines have no file name to drop.
+    fn ensure_folder_dir(&mut self, update_dir: &str, repository: &str) -> Result<()> {
+        self.ensure_dir_with(update_dir, repository, false)
+    }
+
+    fn ensure_dir_with(
+        &mut self,
+        update_dir: &str,
+        repository: &str,
+        repository_is_file: bool,
+    ) -> Result<()> {
         let parts = parts_of(update_dir);
         let relative = dir::relative_repository(self.root.protocol_root(), repository);
         if parts.is_empty() {
@@ -103,7 +119,13 @@ impl WorkWriter {
             // string, the same key the file responses use; a non-empty key here made a
             // top-level update and commit look the folder up as `.` and panic.
             let local = self.local_for(update_dir);
-            let relative_here = dir::read_repository(&local).unwrap_or(relative);
+            let relative_here = dir::read_repository(&local).unwrap_or_else(|| {
+                if repository_is_file {
+                    parent_repository(&relative)
+                } else {
+                    relative.clone()
+                }
+            });
             self.ensure_state(String::new(), relative_here)?;
             return Ok(());
         }
@@ -111,18 +133,20 @@ impl WorkWriter {
             .split('/')
             .filter(|part| !part.is_empty() && *part != ".")
             .collect();
-        // The repository line names a file: its last part is the file name. The
-        // folders still to create are the trailing local parts of `update_dir`;
-        // everything before them is the repository path the first folder needs.
-        let repo_dirs = rel_parts.len().saturating_sub(1);
-        let prefix = repo_dirs.saturating_sub(parts.len() - 1);
+        // File responses name the file last; folder responses already end at the folder.
+        let repo_dirs = if repository_is_file {
+            rel_parts.len().saturating_sub(1)
+        } else {
+            rel_parts.len()
+        };
         for depth in 0..parts.len() {
             let key = parts[..=depth].join("/");
-            let end = (prefix + depth).min(repo_dirs);
-            let relative_here = if end > 0 {
-                rel_parts[..end].join("/")
+            // Keep the repository path down to this depth, dropping the folders below it.
+            let keep = repo_dirs.saturating_sub(parts.len() - 1 - depth);
+            let relative_here = if keep > 0 {
+                rel_parts[..keep].join("/")
             } else {
-                relative.clone()
+                self.fallback_repository(&parts[..=depth])
             };
             self.ensure_state(key.clone(), relative_here)?;
             if depth > 0 {
@@ -133,6 +157,21 @@ impl WorkWriter {
             }
         }
         Ok(())
+    }
+
+    /// A folder's repository path derived from the command folder when the response names
+    /// none (`Removed`/`Remove-entry`). The command folder's `CVS/Repository` is the base.
+    fn fallback_repository(&self, parts: &[&str]) -> String {
+        let base = dir::read_repository(&self.cwd).unwrap_or_default();
+        let base = base.trim_end_matches(['/', '\\']);
+        let suffix = parts.join("/");
+        if base.is_empty() || base == "." {
+            suffix
+        } else if suffix.is_empty() {
+            base.to_string()
+        } else {
+            format!("{}/{}", base, suffix)
+        }
     }
 
     /// Record one folder of the working copy, reading its entries the first time it is
@@ -155,6 +194,9 @@ impl WorkWriter {
             std::fs::create_dir_all(&working.local)?;
         } else {
             working.ensure(&self.root)?;
+            if !working.repository.is_empty() {
+                working.ensure_repository()?;
+            }
         }
         self.dirs.insert(key, DirState { working, entries });
         Ok(())
@@ -346,7 +388,7 @@ impl WorkWriter {
     }
 
     pub fn set_static_directory(&mut self, update_dir: &str, repository: &str) -> Result<()> {
-        self.ensure_dir(update_dir, repository)?;
+        self.ensure_folder_dir(update_dir, repository)?;
         if self.dry_run || self.no_cvs {
             return Ok(());
         }
@@ -357,7 +399,7 @@ impl WorkWriter {
     }
 
     pub fn clear_static_directory(&mut self, update_dir: &str, repository: &str) -> Result<()> {
-        self.ensure_dir(update_dir, repository)?;
+        self.ensure_folder_dir(update_dir, repository)?;
         if self.dry_run || self.no_cvs {
             return Ok(());
         }
@@ -370,7 +412,7 @@ impl WorkWriter {
     }
 
     pub fn set_sticky(&mut self, update_dir: &str, repository: &str, tag: &str) -> Result<()> {
-        self.ensure_dir(update_dir, repository)?;
+        self.ensure_folder_dir(update_dir, repository)?;
         if self.dry_run || self.no_cvs {
             return Ok(());
         }
@@ -382,7 +424,7 @@ impl WorkWriter {
     }
 
     pub fn clear_sticky(&mut self, update_dir: &str, repository: &str) -> Result<()> {
-        self.ensure_dir(update_dir, repository)?;
+        self.ensure_folder_dir(update_dir, repository)?;
         if self.dry_run || self.no_cvs {
             return Ok(());
         }
@@ -423,6 +465,16 @@ fn base_name(repository: &str) -> &str {
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or(repository)
+}
+
+/// Drop the file name from a repository path: `mod/d/a.txt` → `mod/d`.
+fn parent_repository(relative: &str) -> String {
+    let mut parts: Vec<&str> = relative
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    parts.pop();
+    parts.join("/")
 }
 
 /// The key a folder's state is stored under. `.` and `./` are the command's own folder,
@@ -599,6 +651,64 @@ mod tests {
             repository("shell/alpha/team/app/tools"),
             "sampleproj/main/shell/alpha/team/app/tools"
         );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_folder_response_keeps_the_folders_own_repository_path() {
+        let base = scratch("folder-repository");
+        std::fs::create_dir_all(base.join("CVS")).unwrap();
+        std::fs::write(base.join("CVS").join("Repository"), "sampleproj/main\n").unwrap();
+        let root = Root::parse(":pserver:ann@host:/srv/cvs/project").unwrap();
+        let mut writer = WorkWriter::new(&base, root);
+        writer
+            .clear_static_directory(
+                "shell/alpha/",
+                "/srv/cvs/project/sampleproj/main/shell/alpha",
+            )
+            .unwrap();
+        writer
+            .write_file(
+                FileKind::Updated,
+                "shell/alpha/",
+                "/srv/cvs/project/sampleproj/main/shell/alpha/report.start",
+                "/report.start/1.2/Tue Nov 24 09:52:53 2026//",
+                "u=rw,g=rw,o=rw",
+                b"run\n",
+                None,
+            )
+            .unwrap();
+        writer.finish().unwrap();
+
+        let repository = |relative: &str| {
+            std::fs::read_to_string(base.join(relative).join("CVS").join("Repository"))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(repository("shell"), "sampleproj/main/shell");
+        assert_eq!(repository("shell/alpha"), "sampleproj/main/shell/alpha");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn an_existing_folders_stale_repository_path_is_corrected() {
+        let base = scratch("stale-repository");
+        std::fs::create_dir_all(base.join("CVS")).unwrap();
+        std::fs::write(base.join("CVS").join("Repository"), "sampleproj/main\n").unwrap();
+        let stale = base.join("shell");
+        std::fs::create_dir_all(stale.join("CVS")).unwrap();
+        std::fs::write(stale.join("CVS").join("Repository"), "sampleproj/main\n").unwrap();
+        std::fs::write(stale.join("CVS").join("Entries"), "").unwrap();
+        let root = Root::parse(":pserver:ann@host:/srv/cvs/project").unwrap();
+        let mut writer = WorkWriter::new(&base, root);
+        writer
+            .clear_static_directory("shell/", "/srv/cvs/project/sampleproj/main/shell")
+            .unwrap();
+        writer.finish().unwrap();
+
+        let repository = std::fs::read_to_string(stale.join("CVS").join("Repository")).unwrap();
+        assert_eq!(repository.trim(), "sampleproj/main/shell");
         std::fs::remove_dir_all(&base).ok();
     }
 

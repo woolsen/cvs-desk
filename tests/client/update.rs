@@ -56,6 +56,43 @@ fn update_tells_the_server_a_subfolders_sticky_tag_and_static_flag() {
 }
 
 #[test]
+fn update_records_the_full_repository_path_for_new_folders() {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (out, _, dir, _) = working_session(
+        "update-new-folder-repository",
+        &["update", "-d"],
+        b"Clear-static-directory new/\n\
+          /repo/mod/new\n\
+          Clear-static-directory new/deep/\n\
+          /repo/mod/new/deep\n\
+          Updated new/deep/\n\
+          /repo/mod/new/deep/a.txt\n\
+          /a.txt/1.2/Tue Nov 24 09:52:53 2026//\n\
+          u=rw,g=rw,o=rw\n\
+          6\n\
+          hello\n\
+          ok\n",
+        |_| {},
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let repository = |relative: &str| {
+        std::fs::read_to_string(dir.join(relative).join("CVS").join("Repository"))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert_eq!(repository("new"), "mod/new");
+    assert_eq!(repository("new/deep"), "mod/new/deep");
+    assert_eq!(
+        text(&std::fs::read(dir.join("new").join("deep").join("a.txt")).unwrap()),
+        "hello\n"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn update_treats_a_missing_file_as_lost_and_writes_the_server_entry() {
     let _env = ENV_LOCK
         .lock()
