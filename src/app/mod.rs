@@ -20,7 +20,7 @@ use crate::app::dialogs::tags::TagsState;
 use crate::app::dialogs::Dialog;
 use crate::app::files::{Filters, SortKey};
 pub(crate) use crate::app::i18n::Language;
-use crate::app::i18n::{trf, Notice};
+use crate::app::i18n::{entry_note, trf, Notice};
 #[cfg(debug_assertions)]
 use crate::app::shot::ShotJob;
 
@@ -837,8 +837,13 @@ impl App {
     /// the cached display order and the status counts are invalidated together.
     fn install_loaded(&mut self, loaded: entries::Loaded) {
         self.loading = None;
+        let lang = self.lang;
         self.rows = loaded.rows;
-        self.notes = loaded.notes;
+        self.notes = loaded
+            .notes
+            .iter()
+            .map(|note| entry_note(note, lang))
+            .collect();
         self.has_cvs = loaded.has_cvs;
         self.root = loaded.root;
         self.repository = loaded.repository;

@@ -69,11 +69,6 @@ fn the_real_entries_file_is_not_utf8() {
         "the real Entries file must decode without replacement; {} mark(s) appeared",
         decoded.replaced
     );
-    assert!(
-        decoded.note().unwrap().contains("GBK"),
-        "the note should say how it was read, got {:?}",
-        decoded.note()
-    );
 }
 
 #[test]

@@ -24,22 +24,6 @@ pub struct Decoded {
     pub was_utf8: bool,
 }
 
-impl Decoded {
-    /// A one-line note for the status bar, or `None` when the text was clean UTF-8.
-    pub fn note(&self) -> Option<String> {
-        if self.was_utf8 {
-            None
-        } else if self.replaced == 0 {
-            Some("read as GBK (code page 936)".to_string())
-        } else {
-            Some(format!(
-                "read as GBK; {} character(s) could not be decoded",
-                self.replaced
-            ))
-        }
-    }
-}
-
 /// Decode bytes that may be UTF-8 (modern CVS) or GBK (CVSNT on a Chinese Windows).
 pub fn decode(bytes: &[u8]) -> Decoded {
     match std::str::from_utf8(bytes) {
@@ -117,16 +101,6 @@ mod tests {
         let d = decode_gbk(&[0x81, 0x7F]);
         assert_eq!(d.text, "\u{FFFD}\u{7F}");
         assert_eq!(d.replaced, 1);
-    }
-
-    #[test]
-    fn the_note_says_when_gbk_was_used() {
-        let d = decode(&[0xD6, 0xD0]);
-        assert!(d.note().unwrap().contains("GBK"));
-        assert!(decode(b"abc").note().is_none());
-
-        let d = decode_gbk(&[0x81, 0x7F]);
-        assert!(d.note().unwrap().contains("could not be decoded"));
     }
 
     #[test]

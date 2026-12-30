@@ -9,7 +9,7 @@ mod labels;
 mod lang;
 mod notice;
 
-pub(crate) use labels::state_label;
+pub(crate) use labels::{entry_note, state_label};
 pub(crate) use lang::{load_saved_language, save_language, Language};
 pub(crate) use notice::Notice;
 

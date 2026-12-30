@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone, Utc};
@@ -96,9 +96,25 @@ pub struct Row {
     pub unicode: bool,
 }
 
+/// A remark about reading a folder, shown by the window in its own language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// `CVS/Entries` was not UTF-8 and was read as GBK. `replaced` counts characters
+    /// that could not be decoded.
+    EntriesDecoded { replaced: usize },
+    /// Unfinished changes from `CVS/Entries.Log` were applied while reading.
+    EntriesLogApplied { count: usize },
+    /// The `CVS/Entries` file exists but could not be read.
+    EntriesUnreadable { dir: PathBuf },
+    /// `CVS/Entries` contains duplicated names that were skipped.
+    DuplicateEntries { dir: PathBuf },
+    /// The folder has no `CVS` control folder and is not a working copy yet.
+    NotAProject { dir: PathBuf },
+}
+
 pub struct Loaded {
     pub rows: Vec<Row>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
     pub has_cvs: bool,
     pub root: String,
     pub repository: String,
@@ -417,8 +433,10 @@ pub fn load(dir: &Path) -> Loaded {
     // read feeds the parser; asking for the file twice would log a failure twice.
     let entries_read = read_text_noted(&entries_path);
     if let Some((_, d)) = &entries_read {
-        if let Some(note) = d.note() {
-            notes.push(format!("Entries: {}", note));
+        if !d.was_utf8 {
+            notes.push(Note::EntriesDecoded {
+                replaced: d.replaced,
+            });
         }
     }
     let (mut entries, dupes, read_ok) = match entries_read {
@@ -433,23 +451,18 @@ pub fn load(dir: &Path) -> Loaded {
     if let Some(text) = read_text(&cvs_dir.join("Entries.Log")) {
         let applied = apply_pending_log(&mut entries, &text);
         if applied > 0 {
-            notes.push(format!(
-                "Note: applied {} unfinished change(s) from 'CVS/Entries.Log' - an earlier cvs command did not finish",
-                applied
-            ));
+            notes.push(Note::EntriesLogApplied { count: applied });
         }
     }
     if has_cvs && !read_ok {
-        notes.push(format!(
-            "Warning : cannot read the 'Entries' file in '{}'",
-            dir.display()
-        ));
+        notes.push(Note::EntriesUnreadable {
+            dir: dir.to_path_buf(),
+        });
     }
     if dupes > 0 {
-        notes.push(format!(
-            "Warning : duplicated entry in the 'CVS/Entries' file in directory '{}'",
-            dir.display()
-        ));
+        notes.push(Note::DuplicateEntries {
+            dir: dir.to_path_buf(),
+        });
     }
 
     let root = read_text(&cvs_dir.join("Root"))
@@ -530,10 +543,9 @@ pub fn load(dir: &Path) -> Loaded {
     rows.extend(loose);
 
     if !has_cvs {
-        notes.push(format!(
-            "Warning : no 'CVS' control folder in '{}' - this is not a project folder yet",
-            dir.display()
-        ));
+        notes.push(Note::NotAProject {
+            dir: dir.to_path_buf(),
+        });
     }
 
     Loaded {
@@ -1199,7 +1211,10 @@ mod tests {
             .expect("the folder must be listed");
         assert_eq!(row.state, State::Folder);
         assert!(
-            loaded.notes.iter().any(|n| n.contains("Entries.Log")),
+            loaded
+                .notes
+                .iter()
+                .any(|n| matches!(n, Note::EntriesLogApplied { count: 1 })),
             "{:?}",
             loaded.notes
         );
@@ -1248,7 +1263,10 @@ mod tests {
         std::fs::write(dir.join("CVS").join("Entries"), "/a.txt/1.1///\n").unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         let loaded = load(&dir);
-        assert!(loaded.notes.iter().all(|n| !n.contains("Entries.Log")));
+        assert!(loaded
+            .notes
+            .iter()
+            .all(|n| !matches!(n, Note::EntriesLogApplied { .. })));
         std::fs::remove_dir_all(dir).ok();
     }
 

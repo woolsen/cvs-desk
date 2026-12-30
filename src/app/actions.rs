@@ -1696,8 +1696,8 @@ impl App {
             Ok(_) => {
                 self.runner.lines.push(trf!(
                     lang,
-                    "Created empty folder: {name} (files stay on the server)",
-                    "已创建空文件夹：{name}（文件仍保留在服务器上）",
+                    "Created empty folder: {name}",
+                    "已创建空文件夹：{name}",
                     name = name
                 ));
                 let folder = name.clone();
